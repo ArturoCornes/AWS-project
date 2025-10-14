@@ -9,6 +9,7 @@
     "skipLibCheck": true,
     "typeRoots": ["./src/types", "./node_modules/@types"]
   },
-  "include": ["src/**/*", "test/**/*"],
-  "files": ["src/types/express-session.d.ts"]
+  "include": ["src/**/*"],
+  "files": ["src/types/express-session.d.ts"],
+  "exclude": ["test", "dist", "node_modules"]
 }

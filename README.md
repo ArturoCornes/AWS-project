@@ -29,42 +29,31 @@ Asegúrate de que Docker esté funcionando antes de continuar.
 
 ### 3. Crear los archivos de entorno `.env`
 
-Los archivos `.env` contienen variables sensibles y NO están incluidos en el repositorio. Debes crearlos manualmente:
+Los archivos `.env` contienen variables sensibles y NO están incluidos en el repositorio. Puedes usar los ejemplos incluidos para acelerar la configuración:
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+```
 
 #### backend/.env
-Crea el archivo `backend/.env` con el siguiente contenido (reemplaza los valores según corresponda):
 
-```
-DATABASE_URL=postgres://postgres:postgres@db:5432/restaurant_reservations
-JWT_SECRET=tu_secreto_jwt
-GOOGLE_CLIENT_ID=tu_client_id_google
-GOOGLE_CLIENT_SECRET=tu_client_secret_google
-GOOGLE_CALLBACK_URL=http://localhost:3001/api/auth/google/callback
-PORT=3001
+Completa los valores necesarios en `backend/.env` (consulta los comentarios del archivo para más opciones). Las claves más importantes son:
 
-# SMTP settings
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=tu_email@gmail.com
-SMTP_PASS=tu_contraseña_o_app_password
-SMTP_FROM="Tu Nombre <tu_email@gmail.com>"
-```
-
-- Para obtener `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`, crea credenciales OAuth 2.0 en [Google Cloud Console](https://console.cloud.google.com/apis/credentials). Estas claves permiten a tu aplicación autenticar usuarios a través de Google.
-- `GOOGLE_CALLBACK_URL` es la URL a la que Google redirigirá después de una autenticación exitosa. Debe coincidir con la configurada en Google Cloud Console.
-- `JWT_SECRET` puede ser cualquier string aleatorio seguro. Se utiliza para firmar y verificar los JSON Web Tokens (JWT) para la autenticación basada en tokens.
-- `DATABASE_URL` es la cadena de conexión para tu base de datos PostgreSQL.
-- `PORT` es el puerto en el que se ejecutará el servidor backend.
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` son configuraciones para el envío de correos electrónicos a través de un servidor SMTP (por ejemplo, para notificaciones). `SMTP_PASS` podría ser una contraseña de aplicación si usas Gmail con 2FA.
+- `DATABASE_URL` o las variables `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`: conexión a PostgreSQL (en AWS se generan automáticamente mediante RDS + Secrets Manager).
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL`: credenciales OAuth 2.0 creadas en [Google Cloud Console](https://console.cloud.google.com/apis/credentials).
+- `JWT_SECRET`: string aleatorio para firmar los JWT.
+- `FRONTEND_URL`: URL base del frontend (por defecto `http://localhost:5173`).
+- `NOTIFICATIONS_QUEUE_URL`: dejar vacío durante el desarrollo local; en AWS lo completa automáticamente la infraestructura para usar SQS + Lambda. Cuando la cola no está configurada, el backend usa SMTP como fallback (variables `SMTP_*`).
 
 #### frontend/.env
-Crea el archivo `frontend/.env` con el siguiente contenido:
 
-```
-VITE_GMAPS_KEY=tu_api_key_de_google_maps
-```
+El archivo de ejemplo `frontend/.env.example` incluye todas las claves disponibles:
 
-- Obtén la API key de Google Maps en [Google Cloud Console](https://console.cloud.google.com/apis/credentials). Esta clave es necesaria para mostrar mapas de Google Maps en el frontend. Asegúrate de restringir la clave API para evitar el uso no autorizado.
+- `VITE_API_BASE_URL`: URL base de la API (por defecto `http://localhost:3001`).
+- `VITE_SOCKET_URL`: endpoint del WebSocket (por defecto coincide con la API).
+- `VITE_FRONTEND_BASE_URL`: URL propia del frontend (necesaria para redirecciones después de logout y para Google OAuth en producción).
+- `VITE_GMAPS_KEY`: API key de Google Maps (obligatoria para renderizar el mapa).
 
 ### 4. Instalar dependencias (opcional, solo si quieres correr sin Docker)
 
@@ -196,6 +185,100 @@ README.md               → Este archivo de documentación.
 
 ---
 
+## Despliegue en AWS
+
+La carpeta `infrastructure/` contiene todo lo necesario para desplegar BookEat en AWS utilizando CloudFormation. El stack incluye:
+
+- **VPC** con subredes públicas/privadas, NAT Gateway y tablas de ruteo dedicadas.
+- **ECS sobre EC2 con Auto Scaling**: el backend se ejecuta como servicio ECS (`awsvpc`) detrás de un Application Load Balancer.
+- **Amazon RDS for PostgreSQL**: instancia administrada en subredes privadas con credenciales almacenadas en Secrets Manager.
+- **Canal de notificaciones asíncronas**: SQS + Lambda + SES envían correos de confirmación/cancelación. El backend sólo encola el evento; si la cola no existe (ej. en local) vuelve automáticamente al modo SMTP tradicional.
+- **S3 + CloudFront** para servir el frontend como sitio estático y distribuirlo globalmente.
+- **CloudWatch Logs** para ECS, Lambda y el runtime de contenedores.
+
+### Qué se implementó y por qué
+
+- **Variables de entorno parametrizables en backend y frontend**: facilitamos que las URLs de API/WebSocket, credenciales de Google y secretos sensibles se inyecten desde CloudFormation/Secrets Manager. Esto permite mover la aplicación entre entornos (local, staging, producción) sin modificar código.
+- **Notificaciones desacopladas con SQS + Lambda + SES**: en vez de enviar correos directamente desde el backend, ahora se publican mensajes en una cola. Una Lambda procesadora arma el correo y lo envía con SES. Esto mejora la resiliencia (reintentos automáticos, DLQ), reduce la carga del backend y evita almacenar credenciales SMTP en contenedores.
+- **Dockerfiles de producción**: los nuevos multi-stage builds generan imágenes pequeñas y reproducibles, preparadas para ECS. Incluyen `npm ci`, compilación de TypeScript/Vite y health checks para que el ALB/EC2 Auto Scaling detecten fallos.
+- **CloudFormation integral**: describimos toda la infraestructura (red, seguridad, RDS, ECS, SQS, Lambda, S3/CloudFront) como código. Esto permite recrear el entorno completo con un único comando, versionar los cambios y cumplir con buenas prácticas de IaC.
+- **Scripts de despliegue**: automatizamos la subida de imágenes a ECR y la publicación del frontend en S3/CloudFront, minimizando pasos manuales y errores.
+- **Documentación actualizada**: el README detalla cómo provisionar la infraestructura, por qué cada componente es necesario en AWS y qué configuraciones externas (Google OAuth, SES) hay que ajustar.
+
+### Requisitos previos
+
+- AWS CLI configurada (`aws configure`) con permisos para crear recursos IAM, ECS, RDS, SQS, Lambda y CloudFront.
+- Docker instalado para construir y publicar la imagen del backend.
+- Cuenta de Amazon SES en la misma región con el remitente (`EmailSender`) verificado.
+- Credenciales de Google OAuth y Google Maps ajustadas al dominio público que vayas a usar.
+
+### 1. Construir y publicar la imagen del backend
+
+```bash
+# Variables esperadas: AWS_ACCOUNT_ID, AWS_REGION (opcional), REPO_NAME (opcional)
+AWS_ACCOUNT_ID=123456789012 AWS_REGION=us-east-1 \
+  ./infrastructure/scripts/push-backend-image.sh
+
+# Salida: <account>.dkr.ecr.<region>.amazonaws.com/bookeat-backend:<tag>
+```
+
+Anota la URI: será el valor del parámetro `BackendImage` en CloudFormation.
+
+### 2. Desplegar la infraestructura con CloudFormation
+
+Personaliza `infrastructure/cloudformation/parameters.example.json` y despliega:
+
+```bash
+aws cloudformation deploy \
+  --stack-name bookeat \
+  --template-file infrastructure/cloudformation/main.yaml \
+  --parameter-overrides file://infrastructure/cloudformation/parameters.example.json \
+  --capabilities CAPABILITY_NAMED_IAM
+```
+
+Parámetros clave:
+
+- `BackendImage`: URI generada en el paso anterior.
+- `FrontendUrl`: URL pública que apuntará al CloudFront (o a tu dominio personalizado).
+- `GoogleClientId`, `GoogleClientSecret`, `GoogleCallbackUrl`, `JwtSecret`, `EmailSender`.
+- El resto tiene valores por defecto (CIDR, tipos de instancia, límites de Auto Scaling, etc.).
+
+Al finalizar, revisa los *Outputs* del stack. Obtendrás:
+
+- DNS del Application Load Balancer del backend.
+- Endpoint de RDS.
+- URL/ARN de la cola SQS.
+- ARN de la Lambda de notificaciones.
+- Nombre del bucket S3, dominio de CloudFront e ID de la distribución.
+
+### 3. Publicar el frontend
+
+```bash
+STACK_NAME=bookeat AWS_REGION=us-east-1 \
+  ./infrastructure/scripts/deploy-frontend.sh
+```
+
+El script construye el frontend (Vite), sincroniza `frontend/dist/` con el bucket S3 generado por el stack e imprime el dominio/ID de CloudFront para posteriores invalidaciones.
+
+### 4. Tareas posteriores al despliegue
+
+- Configura un dominio propio (Route 53 + ACM) y actualiza `FrontendUrl`/`GoogleCallbackUrl` si corresponde; el stack puede redeployarse con nuevos parámetros.
+- Registra el nuevo dominio en Google Cloud Console dentro de las credenciales OAuth.
+- Asegúrate de que SES esté fuera del sandbox o verifica las direcciones de destino.
+- Para obtener las credenciales de RDS desde Secrets Manager:
+
+  ```bash
+  aws secretsmanager get-secret-value \
+    --secret-id $(aws cloudformation describe-stacks --stack-name bookeat \
+      --query "Stacks[0].Outputs[?OutputKey=='DBCredentialsSecret'].OutputValue" \
+      --output text)
+  ```
+
+- Ajusta `AllowedCidrIngress` si deseas restringir el acceso al ALB a IPs concretas.
+- Revisa los logs en CloudWatch (`/ecs/<env>/backend` y `/aws/lambda/<env>-reservation-email`).
+
+---
+
 ## Arranque rápido (dev)
 
 ```bash
@@ -236,4 +319,3 @@ docker-compose up --build
     - Búsqueda por disponibilidad (fecha y hora)
     - Monitoreo con Prometheus y Grafana
     - Añadir al calendario de Google la reserva hecha via mail
-

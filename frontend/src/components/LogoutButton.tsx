@@ -5,6 +5,7 @@ import LogoutIcon from '@mui/icons-material/Logout';
 import { useAuth } from '../hooks/useAuth';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
+import { FRONTEND_BASE_URL } from '../config/env';
 
 export function LogoutButton() {
   const { logout } = useAuth();
@@ -17,7 +18,8 @@ export function LogoutButton() {
   const handleLogout = async () => {
     try {
       await logout();
-      window.location.href = 'http://localhost:5173/';
+      const redirectUrl = new URL('/', FRONTEND_BASE_URL);
+      window.location.href = redirectUrl.toString();
     } catch {
       setSnackbar({
         open: true,

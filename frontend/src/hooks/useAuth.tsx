@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { API_BASE_URL } from '../config/env';
 
 export interface User {
   id: number;
@@ -29,10 +30,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [restaurant, setRestaurant] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const withBase = (path: string) => new URL(path, API_BASE_URL).toString();
+
   useEffect(() => {
     const fetchUser = async () => {
       try {
-        const response = await fetch('/api/auth/me', {
+        const response = await fetch(withBase('/api/auth/me'), {
           credentials: 'include',
         });
         if (response.ok) {
@@ -54,7 +57,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   const login = async (email: string, password: string) => {
-    const response = await fetch('/api/auth/login', {
+    const response = await fetch(withBase('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
@@ -70,7 +73,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const restaurantLogin = async (email: string, password: string) => {
-    const response = await fetch('/api/auth/restaurant/login', {
+    const response = await fetch(withBase('/api/auth/restaurant/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
@@ -86,7 +89,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const logout = () => {
-    fetch('/api/auth/logout', {
+    fetch(withBase('/api/auth/logout'), {
       method: 'POST',
       credentials: 'include',
     }).finally(() => {
@@ -95,7 +98,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const restaurantLogout = () => {
-    fetch('/api/auth/logout', {
+    fetch(withBase('/api/auth/logout'), {
       method: 'POST',
       credentials: 'include',
     }).finally(() => {

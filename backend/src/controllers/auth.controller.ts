@@ -3,6 +3,7 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { db } from '../db';
 import { validatePassword } from '../utils/validation';
+import { getSession } from '../utils/session';
 
 export const register = async (req: Request, res: Response) => {
   const { email, password, name } = req.body;
@@ -65,7 +66,8 @@ export const login = async (req: Request, res: Response) => {
         return res.status(500).json({ error: 'Error al iniciar sesión' });
       }
 
-      req.session.user = {
+      const session = getSession(req);
+      session.user = {
         id: user.id,
         email: user.email,
         name: user.name,
@@ -150,7 +152,8 @@ export const restaurantLogin = async (req: Request, res: Response) => {
         console.error('Error regenerating session during restaurant login:', err);
         return res.status(500).json({ error: 'Error al iniciar sesión' });
       }
-      req.session.restaurant = {
+      const session = getSession(req);
+      session.restaurant = {
         id: user.id,
         email: user.email,
         name: user.name,
@@ -208,13 +211,14 @@ export const logout = (req: Request, res: Response, next: NextFunction) => {
 
 export const getMe = async (req: Request, res: Response) => {
   console.log('getMe called, session:', req.session);
-  
-  if (req.session.user) {
-    return res.json(req.session.user);
+  const session = getSession(req);
+
+  if (session.user) {
+    return res.json(session.user);
   }
-  
-  if (req.session.restaurant) {
-    return res.json(req.session.restaurant);
+
+  if (session.restaurant) {
+    return res.json(session.restaurant);
   }
   
   if (req.isAuthenticated && req.isAuthenticated()) {

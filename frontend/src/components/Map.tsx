@@ -6,6 +6,7 @@ import axios from 'axios';
 import { User } from '../hooks/useAuth';
 import ReserveCard from './ReserveCard';
 import { useSocket } from '../hooks/useSocket';
+import { GMAPS_KEY } from '../config/env';
 
 // Material-UI imports
 import TextField from '@mui/material/TextField';
@@ -60,7 +61,7 @@ const checkedIcon = <CheckBoxIcon fontSize="small" />;
 
 export default function Map({ user }: MapProps) {
   const { isLoaded } = useLoadScript({
-    googleMapsApiKey: import.meta.env.VITE_GMAPS_KEY as string
+    googleMapsApiKey: GMAPS_KEY
   });
 
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);

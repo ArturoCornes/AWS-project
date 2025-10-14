@@ -1,26 +1,8 @@
 // backend/src/routes/auth.ts
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Request, Response } from 'express';
 import passport from 'passport';
 import { register, login, restaurantLogin, getMe, logout } from '../controllers/auth.controller';
-
-// Define session types
-declare module 'express-session' {
-  interface SessionData {
-    user?: {
-      id: number;
-      email: string;
-      name: string;
-      role: string;
-    };
-    restaurant?: {
-      id: number;
-      email: string;
-      name: string;
-      role: string;
-      restaurant_id: number;
-    };
-  }
-}
+import { getSession } from '../utils/session';
 
 const router = Router();
 
@@ -50,7 +32,8 @@ router.get(
     // Set session data for OAuth users to maintain consistency with local auth
     if (req.user) {
       const user = req.user as any;
-      req.session.user = {
+      const session = getSession(req);
+      session.user = {
         id: user.id,
         email: user.email,
         name: user.name,

@@ -11,7 +11,6 @@ import restaurantsRouter from './routes/restaurants';
 import reservationsRouter from './routes/reservations';
 import authRouter from './routes/auth';
 import { db } from './db';
-import { sendMail } from './utils/mailer';
 import { registerOccupancySocket, io } from './sockets/occupancySocket';
 import { runMigrations } from './db/migrations';
 

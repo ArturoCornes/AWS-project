@@ -1,15 +1,17 @@
 import { useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
+import { SOCKET_URL } from '../config/env';
 
 export const useSocket = (): Socket => {
   const socketRef = useRef<Socket>();
 
   if (!socketRef.current) {
-    socketRef.current = io('http://localhost:3001', { 
+    socketRef.current = io(SOCKET_URL, {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 5,
       reconnectionDelay: 1000,
-      autoConnect: true
+      autoConnect: true,
+      withCredentials: true,
     });
     
     console.log('Socket initialized:', socketRef.current.id);
