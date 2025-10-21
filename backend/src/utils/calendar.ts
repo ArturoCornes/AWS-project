@@ -1,4 +1,5 @@
 import { createEvent } from 'ics';
+import type { EventAttributes, DateArray } from 'ics';
 
 interface ReservationICSOptions {
   restaurant: string;
@@ -16,8 +17,10 @@ export async function generateReservationICS(options: ReservationICSOptions): Pr
   const hour = date.getHours();
   const minute = date.getMinutes();
 
-  const event = {
-    start: [year, month, day, hour, minute],
+  const start: DateArray = [year, month, day, hour, minute];
+
+  const event: EventAttributes = {
+    start,
     duration: { hours: 2 }, // Duración estimada de la reserva
     title: `Reserva "${restaurant}" a las ${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}`,
     description: `Reserva para ${guests} personas en ${restaurant}`,

@@ -1,8 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
 import { db } from '../db';
 import { validatePassword } from '../utils/validation';
+import { getSession } from '../utils/session';
+import { AuthTokenPayload, createAuthToken, extractAuthUser } from '../utils/auth';
 
 export const register = async (req: Request, res: Response) => {
   const { email, password, name } = req.body;
@@ -65,20 +66,22 @@ export const login = async (req: Request, res: Response) => {
         return res.status(500).json({ error: 'Error al iniciar sesión' });
       }
 
-      req.session.user = {
+      const session = getSession(req);
+      const payload: AuthTokenPayload = {
         id: user.id,
         email: user.email,
         name: user.name,
         role: user.role
       };
+      session.user = payload;
 
       console.log('Session after login:', req.session);
 
+      const token = createAuthToken(payload);
+
       res.json({
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role
+        token,
+        user: payload
       });
     });
   } catch (error) {
@@ -150,23 +153,24 @@ export const restaurantLogin = async (req: Request, res: Response) => {
         console.error('Error regenerating session during restaurant login:', err);
         return res.status(500).json({ error: 'Error al iniciar sesión' });
       }
-      req.session.restaurant = {
+      const session = getSession(req);
+      const payload: AuthTokenPayload = {
         id: user.id,
         email: user.email,
         name: user.name,
         role: user.role,
         restaurant_id: user.restaurant_id
       };
+      session.restaurant = payload;
 
       console.log('Session after restaurant login:', req.session);
 
+      const token = createAuthToken(payload);
+
       // Return user data
       res.json({
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        restaurant_id: user.restaurant_id
+        token,
+        user: payload
       });
     });
   } catch (error) {
@@ -208,25 +212,10 @@ export const logout = (req: Request, res: Response, next: NextFunction) => {
 
 export const getMe = async (req: Request, res: Response) => {
   console.log('getMe called, session:', req.session);
-  
-  if (req.session.user) {
-    return res.json(req.session.user);
+  const authUser = extractAuthUser(req);
+  if (authUser) {
+    return res.json(authUser);
   }
-  
-  if (req.session.restaurant) {
-    return res.json(req.session.restaurant);
-  }
-  
-  if (req.isAuthenticated && req.isAuthenticated()) {
-    const user = req.user as any;
-    return res.json({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      ...(user.restaurant_id ? { restaurant_id: user.restaurant_id } : {})
-    });
-  }
-  
+
   res.status(401).json({ error: 'No autenticado' });
 }; 

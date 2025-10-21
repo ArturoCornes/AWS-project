@@ -1,0 +1,237 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Systems Manager Parameter Store entries for BookEat environment variables.
+  Keeps application configuration outside of the repository and reuses the
+  LabRole/InstanceProfile granted in AWS Academy.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: student
+
+  ParametersPath:
+    Type: String
+    Default: /bookeat/student/backend
+    Description: Base path in Parameter Store (without trailing slash).
+
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: Full PostgreSQL connection string (postgres://user:pass@host:5432/db).
+
+  JwtSecret:
+    Type: String
+    NoEcho: true
+
+  FrontendUrl:
+    Type: String
+    Description: Public URL served by the frontend (https://...).
+
+  BackendPort:
+    Type: String
+    Default: '3001'
+
+  NodeEnv:
+    Type: String
+    Default: production
+
+  PgSslMode:
+    Type: String
+    Default: require
+
+  DbSslRejectUnauthorized:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+
+  SmtpHost:
+    Type: String
+    Default: smtp.example.com
+
+  SmtpPort:
+    Type: Number
+    Default: 587
+
+  SmtpUser:
+    Type: String
+    Default: user@example.com
+
+  SmtpPassword:
+    Type: String
+    NoEcho: true
+
+  SmtpFrom:
+    Type: String
+    Default: no-reply@example.com
+
+  GoogleClientId:
+    Type: String
+    Default: placeholder-client-id
+
+  GoogleClientSecret:
+    Type: String
+    Default: placeholder-client-secret
+    NoEcho: true
+
+  GoogleCallbackUrl:
+    Type: String
+    Default: https://example.com/api/auth/google/callback
+
+  NotificationsQueueUrl:
+    Type: String
+    Default: ''
+    Description: Optional SQS queue URL for async notifications.
+
+Conditions:
+  HasNotificationsQueue: !Not [!Equals [!Ref NotificationsQueueUrl, '']]
+
+Resources:
+  DatabaseUrlParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/DATABASE_URL']]
+      Type: String
+      Value: !Ref DatabaseUrl
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  JwtSecretParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/JWT_SECRET']]
+      Type: String
+      Value: !Ref JwtSecret
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  FrontendUrlParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/FRONTEND_URL']]
+      Type: String
+      Value: !Ref FrontendUrl
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  BackendPortParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/PORT']]
+      Type: String
+      Value: !Ref BackendPort
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  NodeEnvParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/NODE_ENV']]
+      Type: String
+      Value: !Ref NodeEnv
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  PgSslModeParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/PGSSLMODE']]
+      Type: String
+      Value: !Ref PgSslMode
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  DbSslRejectUnauthorizedParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/DB_SSL_REJECT_UNAUTHORIZED']]
+      Type: String
+      Value: !Ref DbSslRejectUnauthorized
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  SmtpHostParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/SMTP_HOST']]
+      Type: String
+      Value: !Ref SmtpHost
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  SmtpPortParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/SMTP_PORT']]
+      Type: String
+      Value: !Ref SmtpPort
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  SmtpUserParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/SMTP_USER']]
+      Type: String
+      Value: !Ref SmtpUser
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  SmtpPasswordParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/SMTP_PASS']]
+      Type: String
+      Value: !Ref SmtpPassword
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  SmtpFromParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/SMTP_FROM']]
+      Type: String
+      Value: !Ref SmtpFrom
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  GoogleClientIdParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/GOOGLE_CLIENT_ID']]
+      Type: String
+      Value: !Ref GoogleClientId
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  GoogleClientSecretParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/GOOGLE_CLIENT_SECRET']]
+      Type: String
+      Value: !Ref GoogleClientSecret
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  GoogleCallbackUrlParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/GOOGLE_CALLBACK_URL']]
+      Type: String
+      Value: !Ref GoogleCallbackUrl
+      Tags:
+        Environment: !Ref EnvironmentName
+
+  NotificationsQueueUrlParam:
+    Condition: HasNotificationsQueue
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Join ['', [!Ref ParametersPath, '/NOTIFICATIONS_QUEUE_URL']]
+      Type: String
+      Value: !Ref NotificationsQueueUrl
+      Tags:
+        Environment: !Ref EnvironmentName
+
+Outputs:
+  ParametersBasePath:
+    Description: Path prefix that stores all backend secrets.
+    Value: !Ref ParametersPath

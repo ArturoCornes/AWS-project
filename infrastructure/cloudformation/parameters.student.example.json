@@ -1,0 +1,21 @@
+[
+  { "ParameterKey": "EnvironmentName", "ParameterValue": "student" },
+  { "ParameterKey": "VpcId", "ParameterValue": "<vpc-id>" },
+  { "ParameterKey": "PublicSubnetIds", "ParameterValue": "subnet-aaaa,subnet-bbbb" },
+  { "ParameterKey": "PrivateSubnetIds", "ParameterValue": "subnet-cccc,subnet-dddd" },
+  { "ParameterKey": "AlbSecurityGroupId", "ParameterValue": "<alb-sg-id>" },
+  { "ParameterKey": "BackendSecurityGroupId", "ParameterValue": "<backend-sg-id>" },
+  { "ParameterKey": "InstanceProfileName", "ParameterValue": "LabInstanceProfile" },
+  { "ParameterKey": "BackendPort", "ParameterValue": "3001" },
+  { "ParameterKey": "HealthCheckPath", "ParameterValue": "/api/health" },
+  { "ParameterKey": "DesiredCapacity", "ParameterValue": "1" },
+  { "ParameterKey": "MinCapacity", "ParameterValue": "1" },
+  { "ParameterKey": "MaxCapacity", "ParameterValue": "2" },
+  { "ParameterKey": "InstanceType", "ParameterValue": "t3.micro" },
+  { "ParameterKey": "AppArtifactBucket", "ParameterValue": "<artifact-bucket-name>" },
+  { "ParameterKey": "AppArtifactKey", "ParameterValue": "student.zip" },
+  { "ParameterKey": "SsmParameterPath", "ParameterValue": "/bookeat/student/backend" },
+  { "ParameterKey": "NotificationsTopicArn", "ParameterValue": "" },
+  { "ParameterKey": "HttpsCertificateArn", "ParameterValue": "" },
+  { "ParameterKey": "ApiCloudFrontPriceClass", "ParameterValue": "PriceClass_100" }
+]

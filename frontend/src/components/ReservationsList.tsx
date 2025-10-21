@@ -38,7 +38,7 @@ const ReservationsList: React.FC<Props> = ({ user }) => {
   const fetchReservations = () => {
     setLoading(true);
     axios
-      .get<Reservation[]>('/api/reservations', { withCredentials: true })
+      .get<Reservation[]>('/api/reservations')
       .then((res) => setReservations(res.data))
       .catch(console.error)
       .finally(() => setLoading(false));
@@ -63,7 +63,7 @@ const ReservationsList: React.FC<Props> = ({ user }) => {
   const confirmCancel = () => {
     if (selectedReservationId) {
       axios
-        .delete(`/api/reservations/${selectedReservationId}`, { withCredentials: true })
+        .delete(`/api/reservations/${selectedReservationId}`)
         .then(() => {
           setSnackbar({
             open: true,

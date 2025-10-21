@@ -16,4 +16,9 @@ declare module 'express-session' {
     user?: UserSession;
     restaurant?: RestaurantSession;
   }
+
+  interface Session {
+    user?: UserSession;
+    restaurant?: RestaurantSession;
+  }
 }

@@ -27,9 +27,7 @@ const RestaurantLogin: React.FC = () => {
 
     try {
       await restaurantLogin(email, password);
-      
-      // Navigate to the dashboard
-      window.location.href = '/restaurant/dashboard';
+      navigate('/restaurant/dashboard', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al iniciar sesión');
     } finally {

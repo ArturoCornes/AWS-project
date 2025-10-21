@@ -1,5 +1,5 @@
 // frontend/src/App.tsx
-import React from 'react';
+import React, { useEffect } from 'react';
 import LoginPage from './components/LoginGrid';
 import { useAuth } from './hooks/useAuth';
 import temaPrincipal from '../theme/temaPrincipal';
@@ -9,9 +9,32 @@ import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { es } from 'date-fns/locale/es';
 import MapGrid from './components/mapGrid';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import RestaurantLogin from './components/RestaurantLogin';
 import RestaurantDashboard from './components/RestaurantDashboard';
+
+const RedirectHandler: React.FC = () => {
+  const { user } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const redirectTarget = params.get('redirect');
+
+    if (!redirectTarget || !user) {
+      return;
+    }
+
+    const normalizedPath = redirectTarget.startsWith('/')
+      ? redirectTarget
+      : `/${redirectTarget}`;
+
+    navigate(normalizedPath, { replace: true });
+  }, [location.search, user, navigate]);
+
+  return null;
+};
 
 const App: React.FC = () => {
   const { user, restaurant, loading } = useAuth();
@@ -22,6 +45,7 @@ const App: React.FC = () => {
 
   return (
     <Router>
+      <RedirectHandler />
       <LocalizationProvider dateAdapter={AdapterDateFns} adapterLocale={es}>
         <ThemeProvider theme={temaPrincipal}>
           <Routes>
@@ -70,4 +94,3 @@ const App: React.FC = () => {
 };
 
 export default App;
-

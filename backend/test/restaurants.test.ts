@@ -28,6 +28,9 @@ const testRestaurants = [
     }
   ];
   
+beforeEach(() => {
+  (db.query as jest.Mock).mockReset();
+});
 
 describe('getById (con mocks)', () => {
   const mockRequest = (params: any): Partial<Request> => ({ params });
@@ -79,7 +82,7 @@ describe('getAll (con mocks)', () => {
   
       await getAll({} as Request, res);
   
-      expect(db.query).toHaveBeenCalledWith(expect.any(String));
+      expect(db.query).toHaveBeenCalledWith(expect.any(String), []);
       expect(res.json).toHaveBeenCalledWith(testRestaurants);
     });
 

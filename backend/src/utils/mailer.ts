@@ -1,15 +1,78 @@
+import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import nodemailer from 'nodemailer';
 import { generateReservationICS } from './calendar';
 
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: Number(process.env.SMTP_PORT),
-  secure: false,
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS,
-  },
-});
+type ReservationNotificationType = 'RESERVATION_CONFIRMED' | 'RESERVATION_CANCELLED';
+
+interface NotificationAttachment {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+}
+
+interface ReservationNotificationMessage {
+  type: ReservationNotificationType;
+  payload: {
+    to: string;
+    subject: string;
+    text: string;
+    html?: string;
+    metadata?: Record<string, unknown>;
+    attachments?: NotificationAttachment[];
+  };
+}
+
+const queueUrl = process.env.NOTIFICATIONS_QUEUE_URL;
+const awsRegion = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
+const resolvedRegion = awsRegion || 'us-east-1';
+if (queueUrl && !awsRegion) {
+  console.warn('AWS region not provided. Defaulting SQS client to us-east-1.');
+}
+const sqsClient = queueUrl
+  ? new SQSClient({ region: resolvedRegion })
+  : null;
+
+const smtpConfigured = Boolean(
+  process.env.SMTP_HOST &&
+  process.env.SMTP_PORT &&
+  process.env.SMTP_USER &&
+  process.env.SMTP_PASS
+);
+
+const transporter = smtpConfigured
+  ? nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port: Number(process.env.SMTP_PORT),
+      secure: false,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS,
+      },
+    })
+  : null;
+
+const sendToQueue = async (message: ReservationNotificationMessage): Promise<boolean> => {
+  if (!sqsClient || !queueUrl) return false;
+
+  try {
+    await sqsClient.send(
+      new SendMessageCommand({
+        QueueUrl: queueUrl,
+        MessageBody: JSON.stringify(message),
+        MessageAttributes: {
+          EventType: {
+            DataType: 'String',
+            StringValue: message.type,
+          },
+        },
+      })
+    );
+    return true;
+  } catch (error) {
+    console.error('Failed to enqueue notification message', error);
+    return false;
+  }
+};
 
 export const sendMail = async (
   to: string,
@@ -17,21 +80,26 @@ export const sendMail = async (
   text: string,
   attachments?: { filename: string; content: string; contentType: string }[],
   icsContent?: string,
-  html?: string // Nuevo parámetro opcional
+  html?: string
 ) => {
+  if (!transporter) {
+    console.warn('SMTP transport not configured; skipping direct email send');
+    return;
+  }
+
   await transporter.sendMail({
     from: process.env.SMTP_FROM || `no-reply@${(process.env.FRONTEND_URL || '').replace(/https?:\/\//, '')}`,
     to,
     subject,
     text,
-    html, // Se agrega html aquí
+    html,
     attachments,
     alternatives: icsContent
       ? [
           {
             contentType: 'text/calendar; method=REQUEST; charset=UTF-8',
-            content: icsContent
-          }
+            content: icsContent,
+          },
         ]
       : undefined,
   });
@@ -51,15 +119,18 @@ export const sendReservationConfirmationEmail = async (
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    timeZone: 'America/Montevideo'
+    timeZone: 'America/Montevideo',
   });
 
-  // Google Calendar date format: YYYYMMDDTHHmmSSZ
   const start = eventDate.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-  const endDate = new Date(eventDate.getTime() + (1 * 60 + 15) * 60 * 1000); // 1h 15min
+  const endDate = new Date(eventDate.getTime() + (1 * 60 + 15) * 60 * 1000);
   const end = endDate.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
 
-  const googleCalendarUrl = `https://www.google.com/calendar/render?action=TEMPLATE&text=Reserva+${encodeURIComponent(restaurantName)}&dates=${start}/${end}&details=Reserva+para+${guests}+personas+en+${encodeURIComponent(restaurantName)}&location=${encodeURIComponent(restaurantName)}&sf=true&output=xml`;
+  const googleCalendarUrl = `https://www.google.com/calendar/render?action=TEMPLATE&text=Reserva+${encodeURIComponent(
+    restaurantName
+  )}&dates=${start}/${end}&details=Reserva+para+${guests}+personas+en+${encodeURIComponent(
+    restaurantName
+  )}&location=${encodeURIComponent(restaurantName)}&sf=true&output=xml`;
 
   const html = `
     <p>Tu reserva en <b>${restaurantName}</b> para <b>${guests}</b> personas el <b>${formattedDate}hs</b> ha sido confirmada.</p>
@@ -81,23 +152,49 @@ export const sendReservationConfirmationEmail = async (
     restaurant: restaurantName,
     date: eventDate,
     guests,
-    email
   });
 
-  await sendMail(
-    email,
-    'Confirmación de reserva',
-    `Tu reserva en ${restaurantName} para ${guests} personas el ${formattedDate}hs ha sido confirmada.`,
-    [
-      {
-        filename: `Reserva-${restaurantName}.ics`,
-        content: icsContent,
-        contentType: 'text/calendar; method=REQUEST; charset=UTF-8'
-      }
-    ],
-    icsContent,
-    html // Se pasa el html aquí
-  );
+  const text = `Tu reserva en ${restaurantName} para ${guests} personas el ${formattedDate}hs ha sido confirmada.`;
+
+  const queued = await sendToQueue({
+    type: 'RESERVATION_CONFIRMED',
+    payload: {
+      to: email,
+      subject: 'Confirmación de reserva',
+      text,
+      html,
+      metadata: {
+        restaurantName,
+        guests,
+        reservationTimestamp: eventDate.getTime(),
+        googleCalendarUrl,
+      },
+      attachments: [
+        {
+          filename: `Reserva-${restaurantName}.ics`,
+          contentType: 'text/calendar; method=REQUEST; charset=UTF-8',
+          contentBase64: Buffer.from(icsContent).toString('base64'),
+        },
+      ],
+    },
+  });
+
+  if (!queued) {
+    await sendMail(
+      email,
+      'Confirmación de reserva',
+      text,
+      [
+        {
+          filename: `Reserva-${restaurantName}.ics`,
+          content: icsContent,
+          contentType: 'text/calendar; method=REQUEST; charset=UTF-8',
+        },
+      ],
+      icsContent,
+      html
+    );
+  }
 };
 
 export const sendReservationCancellationEmail = async (
@@ -111,13 +208,28 @@ export const sendReservationCancellationEmail = async (
     year: 'numeric',
     month: 'long',
     day: 'numeric',
-    hour: '2-disgit',
+    hour: '2-digit',
     minute: '2-digit',
-    timeZone: 'America/Montevideo'
+    timeZone: 'America/Montevideo',
   });
-  await sendMail(
-    email,
-    'Cancelación de reserva',
-    `Tu reserva en ${restaurantName} para ${guests} personas el ${formattedDate}hs ha sido cancelada.`
-  );
+
+  const text = `Tu reserva en ${restaurantName} para ${guests} personas el ${formattedDate}hs ha sido cancelada.`;
+
+  const queued = await sendToQueue({
+    type: 'RESERVATION_CANCELLED',
+    payload: {
+      to: email,
+      subject: 'Cancelación de reserva',
+      text,
+      metadata: {
+        restaurantName,
+        guests,
+        reservationTimestamp: new Date(date).getTime(),
+      },
+    },
+  });
+
+  if (!queued) {
+    await sendMail(email, 'Cancelación de reserva', text);
+  }
 };

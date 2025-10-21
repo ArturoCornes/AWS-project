@@ -1,0 +1,1007 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Infrastructure for BookEat on AWS (VPC, ECS on EC2, RDS, SQS + Lambda notifications, CloudFront frontend)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    Description: Logical environment name used for tagging and resource names.
+
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: CIDR block for the VPC.
+
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.0.1.0/24
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.0.2.0/24
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.0.101.0/24
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.0.102.0/24
+
+  AllowedCidrIngress:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR block permitted to access the public load balancer.
+
+  BackendDesiredCapacity:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    Description: Desired number of ECS container instances.
+
+  BackendMinCapacity:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Minimum number of ECS container instances.
+
+  BackendMaxCapacity:
+    Type: Number
+    Default: 4
+    MinValue: 1
+    Description: Maximum number of ECS container instances.
+
+  BackendServiceMinCount:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    Description: Minimum number of backend ECS tasks.
+
+  BackendServiceMaxCount:
+    Type: Number
+    Default: 6
+    MinValue: 1
+    Description: Maximum number of backend ECS tasks.
+
+  BackendInstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues:
+      - t3.small
+      - t3.medium
+      - t3.large
+      - t3a.small
+      - t3a.medium
+      - t3a.large
+      - t4g.small
+      - t4g.medium
+      - t4g.large
+    Description: EC2 instance type for ECS container instances.
+
+  BackendImage:
+    Type: String
+    Description: ECR image URI for the backend service (e.g., 123456789012.dkr.ecr.us-east-1.amazonaws.com/backend:latest).
+
+  BackendContainerPort:
+    Type: Number
+    Default: 3001
+    Description: Container port exposed by the backend service.
+
+  FrontendUrl:
+    Type: String
+    Description: Base URL of the deployed frontend (e.g., https://app.example.com).
+
+  GoogleClientId:
+    Type: String
+    Description: Google OAuth client ID.
+
+  GoogleClientSecret:
+    Type: String
+    Description: Google OAuth client secret.
+    NoEcho: true
+
+  GoogleCallbackUrl:
+    Type: String
+    Description: Google OAuth callback URL served by the backend.
+
+  JwtSecret:
+    Type: String
+    Description: Secret used for JWT signing.
+    NoEcho: true
+
+  EmailSender:
+    Type: String
+    Description: Verified SES email identity to use as the sender (e.g., no-reply@example.com).
+
+  DBName:
+    Type: String
+    Default: restaurant_reservations
+    Description: Initial database name for PostgreSQL.
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    Description: RDS instance class.
+
+  DBAllocatedStorage:
+    Type: Number
+    Default: 20
+    Description: Allocated storage (GiB) for RDS.
+
+  DBBackupRetention:
+    Type: Number
+    Default: 7
+    Description: Backup retention period (days).
+
+  CloudFrontPriceClass:
+    Type: String
+    Default: PriceClass_100
+    AllowedValues:
+      - PriceClass_100
+      - PriceClass_200
+      - PriceClass_All
+    Description: CloudFront price class.
+
+  NotificationQueueRetentionSeconds:
+    Type: Number
+    Default: 1209600 # 14 days
+    Description: Message retention period for the notification queue.
+
+  ECSAMI:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id
+    Description: Latest Amazon Linux 2 ECS-optimized AMI.
+
+Mappings:
+  ServicePorts:
+    Backend:
+      HealthCheck: '/api/health/socket'
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-vpc'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-igw'
+
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref Vpc
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-public-a'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-public-b'
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-private-a'
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-private-b'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-public-rt'
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetA
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetB
+
+  NatGatewayEip:
+    Type: AWS::EC2::EIP
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      Domain: vpc
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    DependsOn: NatGatewayEip
+    Properties:
+      AllocationId: !GetAtt NatGatewayEip.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-nat'
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-private-rt'
+
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnetA
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnetB
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow inbound HTTP traffic to ALB.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref AllowedCidrIngress
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: 0
+          ToPort: 0
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-alb-sg'
+
+  BackendServiceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow ALB to reach backend tasks.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: !Ref BackendContainerPort
+          ToPort: !Ref BackendContainerPort
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: 0
+          ToPort: 0
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-backend-sg'
+
+  EcsInstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for ECS container instances.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AllowedCidrIngress
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: 0
+          ToPort: 0
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-ecs-instances-sg'
+
+  RdsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow backend tasks to access PostgreSQL.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref BackendServiceSecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: 0
+          ToPort: 0
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-rds-sg'
+
+  DBCredentialsSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: RDS credentials for the BookEat application.
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"postgres"}'
+        GenerateStringKey: password
+        ExcludeCharacters: '"@/\\'
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for RDS.
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-db-subnets'
+
+  DatabaseInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBName: !Ref DBName
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: !Ref DBAllocatedStorage
+      BackupRetentionPeriod: !Ref DBBackupRetention
+      Engine: postgres
+      EngineVersion: '15.5'
+      MasterUsername: !Sub '{{resolve:secretsmanager:${DBCredentialsSecret}::username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DBCredentialsSecret}::password}}'
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VPCSecurityGroups:
+        - !Ref RdsSecurityGroup
+      PubliclyAccessible: false
+      MultiAZ: false
+      StorageEncrypted: true
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: true
+      PreferredMaintenanceWindow: Sun:03:00-Sun:04:00
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+
+  ReservationNotificationsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: !Ref NotificationQueueRetentionSeconds
+      QueueName: !Sub '${EnvironmentName}-reservation-notifications-dlq'
+
+  ReservationNotificationsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: !Ref NotificationQueueRetentionSeconds
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ReservationNotificationsDLQ.Arn
+        maxReceiveCount: 5
+      QueueName: !Sub '${EnvironmentName}-reservation-notifications'
+
+  NotificationLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${EnvironmentName}-reservation-email'
+      RetentionInDays: 30
+
+  NotificationLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: SendReservationEmails
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendRawEmail
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueUrl
+                Resource:
+                  - !GetAtt ReservationNotificationsQueue.Arn
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  NotificationLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${EnvironmentName}-reservation-email'
+      Handler: index.handler
+      Runtime: nodejs20.x
+      Role: !GetAtt NotificationLambdaRole.Arn
+      Timeout: 30
+      Environment:
+        Variables:
+          EMAIL_FROM: !Ref EmailSender
+      Code:
+        ZipFile: |
+          const AWS = require('aws-sdk');
+          const ses = new AWS.SES();
+
+          const buildEmail = (message) => {
+            const boundaryMixed = `NextPart_${Date.now()}`;
+            const boundaryAlt = `AltPart_${Date.now()}`;
+
+            let raw = '';
+            raw += `From: ${process.env.EMAIL_FROM}\n`;
+            raw += `To: ${message.payload.to}\n`;
+            raw += `Subject: ${message.payload.subject}\n`;
+            raw += 'MIME-Version: 1.0\n';
+            raw += `Content-Type: multipart/mixed; boundary="${boundaryMixed}"\n\n`;
+
+            raw += `--${boundaryMixed}\n`;
+            raw += `Content-Type: multipart/alternative; boundary="${boundaryAlt}"\n\n`;
+
+            raw += `--${boundaryAlt}\n`;
+            raw += 'Content-Type: text/plain; charset="utf-8"\n\n';
+            raw += `${message.payload.text}\n\n`;
+
+            if (message.payload.html) {
+              raw += `--${boundaryAlt}\n`;
+              raw += 'Content-Type: text/html; charset="utf-8"\n\n';
+              raw += `${message.payload.html}\n\n`;
+            }
+
+            raw += `--${boundaryAlt}--\n`;
+
+            if (message.payload.attachments) {
+              for (const attachment of message.payload.attachments) {
+                raw += `--${boundaryMixed}\n`;
+                raw += `Content-Type: ${attachment.contentType}; name="${attachment.filename}"\n`;
+                raw += 'Content-Transfer-Encoding: base64\n';
+                raw += `Content-Disposition: attachment; filename="${attachment.filename}"\n\n`;
+                raw += `${attachment.contentBase64}\n\n`;
+              }
+            }
+
+            raw += `--${boundaryMixed}--`;
+            return raw;
+          };
+
+          exports.handler = async (event) => {
+            if (!process.env.EMAIL_FROM) {
+              console.warn('EMAIL_FROM is not configured; skipping email processing');
+              return;
+            }
+
+            const failures = [];
+
+            for (const record of event.Records) {
+              try {
+                const message = JSON.parse(record.body);
+                const rawMessage = buildEmail(message);
+                await ses.sendRawEmail({
+                  RawMessage: { Data: Buffer.from(rawMessage) }
+                }).promise();
+              } catch (error) {
+                console.error('Failed to process notification', error);
+                failures.push(record.messageId);
+              }
+            }
+
+            if (failures.length) {
+              throw new Error(`Failed messages: ${failures.join(', ')}`);
+            }
+          };
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  NotificationEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      BatchSize: 5
+      EventSourceArn: !GetAtt ReservationNotificationsQueue.Arn
+      FunctionName: !Ref NotificationLambda
+      MaximumBatchingWindowInSeconds: 5
+      Enabled: true
+
+  BackendLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${EnvironmentName}/backend'
+      RetentionInDays: 30
+
+  EcsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  EcsTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BackendTaskPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource:
+                  - !GetAtt ReservationNotificationsQueue.Arn
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref DBCredentialsSecret
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  BackendTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${EnvironmentName}-backend'
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - EC2
+      ExecutionRoleArn: !GetAtt EcsExecutionRole.Arn
+      TaskRoleArn: !GetAtt EcsTaskRole.Arn
+      ContainerDefinitions:
+        - Name: backend
+          Image: !Ref BackendImage
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref BackendContainerPort
+              Protocol: tcp
+          Environment:
+            - Name: PORT
+              Value: !Ref BackendContainerPort
+            - Name: FRONTEND_URL
+              Value: !Ref FrontendUrl
+            - Name: GOOGLE_CLIENT_ID
+              Value: !Ref GoogleClientId
+            - Name: GOOGLE_CLIENT_SECRET
+              Value: !Ref GoogleClientSecret
+            - Name: GOOGLE_CALLBACK_URL
+              Value: !Ref GoogleCallbackUrl
+            - Name: JWT_SECRET
+              Value: !Ref JwtSecret
+            - Name: PGDATABASE
+              Value: !Ref DBName
+            - Name: PGHOST
+              Value: !GetAtt DatabaseInstance.Endpoint.Address
+            - Name: PGPORT
+              Value: !GetAtt DatabaseInstance.Endpoint.Port
+            - Name: PGSSLMODE
+              Value: require
+            - Name: DB_SSL_REJECT_UNAUTHORIZED
+              Value: 'false'
+            - Name: NOTIFICATIONS_QUEUE_URL
+              Value: !Ref ReservationNotificationsQueue
+            - Name: AWS_REGION
+              Value: !Ref AWS::Region
+            - Name: NODE_ENV
+              Value: production
+          Secrets:
+            - Name: PGUSER
+              ValueFrom: !Sub '${DBCredentialsSecret}:SecretString:username::'
+            - Name: PGPASSWORD
+              ValueFrom: !Sub '${DBCredentialsSecret}:SecretString:password::'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref BackendLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: backend
+
+  EcsCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub '${EnvironmentName}-cluster'
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  EcsInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  EcsInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref EcsInstanceRole
+
+  EcsLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub '${EnvironmentName}-ecs'
+      LaunchTemplateData:
+        IamInstanceProfile:
+          Arn: !GetAtt EcsInstanceProfile.Arn
+        ImageId: !Ref ECSAMI
+        InstanceType: !Ref BackendInstanceType
+        SecurityGroupIds:
+          - !Ref EcsInstanceSecurityGroup
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            echo ECS_CLUSTER=${EnvironmentName}-cluster >> /etc/ecs/ecs.config
+            echo ECS_ENABLE_CONTAINER_METADATA=true >> /etc/ecs/ecs.config
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 30
+              VolumeType: gp3
+              DeleteOnTermination: true
+  EcsAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      LaunchTemplate:
+        LaunchTemplateId: !Ref EcsLaunchTemplate
+        Version: !GetAtt EcsLaunchTemplate.LatestVersionNumber
+      MinSize: !Ref BackendMinCapacity
+      MaxSize: !Ref BackendMaxCapacity
+      DesiredCapacity: !Ref BackendDesiredCapacity
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-ecs-instance'
+          PropagateAtLaunch: true
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MinInstancesInService: 1
+        MaxBatchSize: 1
+        PauseTime: PT5M
+
+  EcsCapacityProvider:
+    Type: AWS::ECS::CapacityProvider
+    Properties:
+      Name: !Sub '${EnvironmentName}-capacity-provider'
+      AutoScalingGroupProvider:
+        AutoScalingGroupArn: !Ref EcsAutoScalingGroup
+        ManagedScaling:
+          Status: ENABLED
+          TargetCapacity: 80
+        ManagedTerminationProtection: ENABLED
+
+  EcsClusterCapacityProviderAssociation:
+    Type: AWS::ECS::ClusterCapacityProviderAssociations
+    Properties:
+      Cluster: !Ref EcsCluster
+      CapacityProviders:
+        - !Ref EcsCapacityProvider
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: !Ref EcsCapacityProvider
+          Weight: 1
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${EnvironmentName}-backend'
+      VpcId: !Ref Vpc
+      Port: !Ref BackendContainerPort
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: !FindInMap [ServicePorts, Backend, HealthCheck]
+      Matcher:
+        HttpCode: '200'
+      HealthyThresholdCount: 3
+      UnhealthyThresholdCount: 3
+      HealthCheckIntervalSeconds: 30
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '30'
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${EnvironmentName}-alb'
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ALBListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  BackendService:
+    Type: AWS::ECS::Service
+    DependsOn:
+      - BackendTargetGroup
+      - ALBListener
+    Properties:
+      ServiceName: !Sub '${EnvironmentName}-backend'
+      Cluster: !Ref EcsCluster
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref EcsCapacityProvider
+          Weight: 1
+      DesiredCount: !Ref BackendServiceMinCount
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups:
+            - !Ref BackendServiceSecurityGroup
+          Subnets:
+            - !Ref PrivateSubnetA
+            - !Ref PrivateSubnetB
+      LoadBalancers:
+        - ContainerName: backend
+          ContainerPort: !Ref BackendContainerPort
+          TargetGroupArn: !Ref BackendTargetGroup
+      EnableECSManagedTags: true
+      PropagateTags: SERVICE
+
+  BackendServiceScalingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: application-autoscaling.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceAutoscaleRole
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  BackendServiceScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MaxCapacity: !Ref BackendServiceMaxCount
+      MinCapacity: !Ref BackendServiceMinCount
+      ResourceId: !Sub 'service/${EcsCluster}/${BackendService.Name}'
+      RoleARN: !GetAtt BackendServiceScalingRole.Arn
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  BackendServiceScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${EnvironmentName}-backend-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref BackendServiceScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 50
+        ScaleInCooldown: 60
+        ScaleOutCooldown: 60
+
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  FrontendOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${EnvironmentName}-frontend-oac'
+        Description: Access control for CloudFront to reach the frontend bucket.
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub 'arn:aws:s3:::${FrontendBucket}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}'
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub 'BookEat frontend - ${EnvironmentName}'
+        Aliases: []
+        DefaultRootObject: index.html
+        PriceClass: !Ref CloudFrontPriceClass
+        Origins:
+          - Id: FrontendS3Origin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+            OriginAccessControlId: !Ref FrontendOriginAccessControl
+        DefaultCacheBehavior:
+          TargetOriginId: FrontendS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 0
+        HttpVersion: http2
+        Logging:
+          Enabled: false
+        IPV6Enabled: true
+
+Outputs:
+  LoadBalancerDNS:
+    Description: DNS name for the backend Application Load Balancer.
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+
+  BackendServiceName:
+    Description: ECS service name for the backend API.
+    Value: !GetAtt BackendService.Name
+
+  RdsEndpoint:
+    Description: PostgreSQL endpoint address.
+    Value: !GetAtt DatabaseInstance.Endpoint.Address
+
+  NotificationsQueueUrl:
+    Description: URL of the reservation notifications queue.
+    Value: !Ref ReservationNotificationsQueue
+
+  NotificationsQueueArn:
+    Description: ARN of the reservation notifications queue.
+    Value: !GetAtt ReservationNotificationsQueue.Arn
+
+  NotificationLambdaArn:
+    Description: ARN of the Lambda that sends reservation emails.
+    Value: !GetAtt NotificationLambda.Arn
+
+  DBCredentialsSecret:
+    Description: ARN del secreto en Secrets Manager con las credenciales de la base de datos.
+    Value: !Ref DBCredentialsSecret
+
+  FrontendBucketName:
+    Description: S3 bucket that hosts the frontend assets.
+    Value: !Ref FrontendBucket
+
+  CloudFrontDomainName:
+    Description: CloudFront distribution domain for the frontend.
+    Value: !GetAtt FrontendDistribution.DomainName
+
+  CloudFrontDistributionId:
+    Description: CloudFront distribution ID for cache invalidations.
+    Value: !Ref FrontendDistribution

@@ -1,4 +1,6 @@
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { API_BASE_URL } from '../config/env';
+import { getAuthToken, setAuthToken, clearAuthToken } from '../config/authToken';
 
 export interface User {
   id: number;
@@ -14,8 +16,8 @@ interface AuthContextType {
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   restaurantLogin: (email: string, password: string) => Promise<void>;
-  logout: () => void;
-  restaurantLogout: () => void;
+  logout: () => Promise<void>;
+  restaurantLogout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -28,36 +30,84 @@ export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<User | null>(null);
   const [restaurant, setRestaurant] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [token, internalSetToken] = useState<string | null>(null);
+
+  const withBase = (path: string) => new URL(path, API_BASE_URL).toString();
 
   useEffect(() => {
+    const url = new URL(window.location.href);
+    const urlToken = url.searchParams.get('token');
+    if (urlToken) {
+      setAuthToken(urlToken);
+      internalSetToken(urlToken);
+      url.searchParams.delete('token');
+      window.history.replaceState({}, '', url.toString());
+      return;
+    }
+
+    const stored = getAuthToken();
+    if (stored) {
+      internalSetToken(stored);
+    } else {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!token) {
+      setUser(null);
+      setRestaurant(null);
+      setLoading(false);
+      return;
+    }
+
+    setAuthToken(token);
+    const abortController = new AbortController();
+
     const fetchUser = async () => {
       try {
-        const response = await fetch('/api/auth/me', {
-          credentials: 'include',
+        setLoading(true);
+        const response = await fetch(withBase('/api/auth/me'), {
+          headers: {
+            Authorization: `Bearer ${token}`
+          },
+          signal: abortController.signal
         });
-        if (response.ok) {
-          const data = await response.json();
-          if (data.role === 'restaurant') {
-            setRestaurant(data);
-          } else {
-            setUser(data);
-          }
+
+        if (!response.ok) {
+          throw new Error('Unauthorized');
+        }
+
+        const data = await response.json();
+        if (data.role === 'restaurant') {
+          setRestaurant(data);
+          setUser(null);
+        } else {
+          setUser(data);
+          setRestaurant(null);
         }
       } catch (error) {
         console.error('Error fetching user:', error);
+        clearAuthToken();
+        internalSetToken(null);
+        setUser(null);
+        setRestaurant(null);
       } finally {
         setLoading(false);
       }
     };
 
     fetchUser();
-  }, []);
+
+    return () => {
+      abortController.abort();
+    };
+  }, [token]);
 
   const login = async (email: string, password: string) => {
-    const response = await fetch('/api/auth/login', {
+    const response = await fetch(withBase('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify({ email, password }),
     });
 
@@ -66,14 +116,20 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
 
     const data = await response.json();
-    setUser(data);
+    if (!data.token || !data.user) {
+      throw new Error('Respuesta de autenticación inválida');
+    }
+
+    setAuthToken(data.token);
+    internalSetToken(data.token);
+    setUser(data.user);
+    setRestaurant(null);
   };
 
   const restaurantLogin = async (email: string, password: string) => {
-    const response = await fetch('/api/auth/restaurant/login', {
+    const response = await fetch(withBase('/api/auth/restaurant/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
       body: JSON.stringify({ email, password }),
     });
 
@@ -82,25 +138,44 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
 
     const data = await response.json();
-    setRestaurant(data);
+    if (!data.token || !data.user) {
+      throw new Error('Respuesta de autenticación inválida');
+    }
+
+    setAuthToken(data.token);
+    internalSetToken(data.token);
+    setRestaurant(data.user);
+    setUser(null);
   };
 
-  const logout = () => {
-    fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    }).finally(() => {
+  const logout = async () => {
+    try {
+      await fetch(withBase('/api/auth/logout'), {
+        method: 'POST'
+      });
+    } catch (error) {
+      console.warn('Error during logout request', error);
+    } finally {
+      clearAuthToken();
+      internalSetToken(null);
       setUser(null);
-    });
+      setRestaurant(null);
+    }
   };
 
-  const restaurantLogout = () => {
-    fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    }).finally(() => {
+  const restaurantLogout = async () => {
+    try {
+      await fetch(withBase('/api/auth/logout'), {
+        method: 'POST'
+      });
+    } catch (error) {
+      console.warn('Error during restaurant logout request', error);
+    } finally {
+      clearAuthToken();
+      internalSetToken(null);
       setRestaurant(null);
-    });
+      setUser(null);
+    }
   };
 
   const value = {

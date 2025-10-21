@@ -1,26 +1,9 @@
 // backend/src/routes/auth.ts
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Request, Response } from 'express';
 import passport from 'passport';
 import { register, login, restaurantLogin, getMe, logout } from '../controllers/auth.controller';
-
-// Define session types
-declare module 'express-session' {
-  interface SessionData {
-    user?: {
-      id: number;
-      email: string;
-      name: string;
-      role: string;
-    };
-    restaurant?: {
-      id: number;
-      email: string;
-      name: string;
-      role: string;
-      restaurant_id: number;
-    };
-  }
-}
+import { getSession } from '../utils/session';
+import { AuthTokenPayload, createAuthToken } from '../utils/auth';
 
 const router = Router();
 
@@ -45,20 +28,41 @@ router.get(
 
 router.get(
   '/google/callback',
-  passport.authenticate('google', { failureRedirect: '/' }),
+  passport.authenticate('google', {
+    failureRedirect: process.env.FRONTEND_URL || 'http://localhost:5173'
+  }),
   (req: Request, res: Response) => {
-    // Set session data for OAuth users to maintain consistency with local auth
-    if (req.user) {
-      const user = req.user as any;
-      req.session.user = {
+    const user = req.user as any;
+    const frontendBase = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const redirectUrl = new URL(frontendBase);
+    redirectUrl.searchParams.set('redirect', 'map');
+    let token: string | null = null;
+
+    if (user) {
+      const session = getSession(req);
+      const payload: AuthTokenPayload = {
         id: user.id,
         email: user.email,
         name: user.name,
-        role: user.role || 'user'
+        role: user.role || 'user',
+        restaurant_id: user.restaurant_id
       };
+      session.user = payload;
+      token = createAuthToken(payload);
+      redirectUrl.searchParams.set('token', token);
+
+      if (req.session?.save) {
+        req.session.save((err) => {
+          if (err) {
+            console.error('Failed to persist session after Google login', err);
+          }
+          res.redirect(redirectUrl.toString());
+        });
+        return;
+      }
     }
-    // Redirect to frontend after successful login
-    res.redirect(process.env.FRONTEND_URL || 'http://localhost:5173');
+
+    res.redirect(redirectUrl.toString());
   }
 );
 

@@ -6,6 +6,7 @@ import axios from 'axios';
 import { User } from '../hooks/useAuth';
 import ReserveCard from './ReserveCard';
 import { useSocket } from '../hooks/useSocket';
+import { GMAPS_KEY } from '../config/env';
 
 // Material-UI imports
 import TextField from '@mui/material/TextField';
@@ -60,7 +61,7 @@ const checkedIcon = <CheckBoxIcon fontSize="small" />;
 
 export default function Map({ user }: MapProps) {
   const { isLoaded } = useLoadScript({
-    googleMapsApiKey: import.meta.env.VITE_GMAPS_KEY as string
+    googleMapsApiKey: GMAPS_KEY
   });
 
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
@@ -151,7 +152,7 @@ export default function Map({ user }: MapProps) {
   };
   const timeSlots = generateTimeSlots();
 
-  useEffect(() => {
+useEffect(() => {
   if (user) {
     axios.get('/api/restaurants').then((res) => {
       setRestaurants(res.data);
@@ -178,8 +179,7 @@ export default function Map({ user }: MapProps) {
     if (selected && date) {
       axios
         .get<{ start: number; available_tables: number }[]>(
-          `/api/restaurants/${selected.id}/availability?date=${date}`,
-          { withCredentials: true }
+          `/api/restaurants/${selected.id}/availability?date=${date}`
         )
         .then((res) => {
           setAvailability(res.data);
@@ -222,8 +222,7 @@ export default function Map({ user }: MapProps) {
           restaurant_id: selected?.id,
           reservation_at: Number(selectedInterval),
           guests
-        },
-        { withCredentials: true }
+        }
       );
       const newReservation = res.data.reservation;
       const displayGuests = newReservation?.requested_guests || guests;
@@ -298,9 +297,7 @@ export default function Map({ user }: MapProps) {
     const promises = baseRestaurantsForAvailabilityCheck.map(async (restaurant) => {
       try {
         const response = await axios.get<{ start: number; available_tables: number }[]>
-          (`/api/restaurants/${restaurant.id}/availability?date=${formattedDateForAPI}`,
-          { withCredentials: true }
-        );
+          (`/api/restaurants/${restaurant.id}/availability?date=${formattedDateForAPI}`);
         const availableSlots = response.data;
         const neededTables = Math.ceil(filterAvailabilityGuests / 2);
 

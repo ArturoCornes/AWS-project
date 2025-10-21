@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useSocket } from '../hooks/useSocket';
+import { API_BASE_URL } from '../config/env';
+import { withAuthHeader } from '../config/authToken';
 import {
   Box,
   Typography,
@@ -138,10 +140,14 @@ const RestaurantDashboard: React.FC = () => {
     }
   }, [hasNewReservation]);
 
+  const withBase = (path: string) => new URL(path, API_BASE_URL).toString();
+
   const fetchReservations = async () => {
     setLoading(true);
     try {
-      const response = await fetch('/api/restaurants/reservations', { credentials: 'include' });
+      const response = await fetch(withBase('/api/restaurants/reservations'), {
+        headers: withAuthHeader()
+      });
       if (!response.ok) throw new Error('Error al cargar las reservas iniciales');
       const data = await response.json();
       setReservations(data.sort((a: Reservation, b: Reservation) => new Date(b.reservation_at).getTime() - new Date(a.reservation_at).getTime()));
@@ -171,10 +177,9 @@ const RestaurantDashboard: React.FC = () => {
     handleCloseConfirmDialog();
     setReservations(prev => prev.map(r => r.id === originalReservation.id ? { ...r, presence_confirmed: present, status: present ? 'confirmed' : 'no-show', presence_confirmed_at: present ? new Date().toISOString() : null } : r));
     try {
-      const response = await fetch(`/api/restaurants/reservations/${originalReservation.id}/confirm-presence`, {
+      const response = await fetch(withBase(`/api/restaurants/reservations/${originalReservation.id}/confirm-presence`), {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
+        headers: withAuthHeader({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ present })
       });
       if (!response.ok) {

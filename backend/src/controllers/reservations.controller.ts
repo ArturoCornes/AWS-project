@@ -2,15 +2,14 @@ import { Request, Response } from 'express';
 import { db } from '../db';
 import { io } from '../sockets/occupancySocket';
 import { sendReservationConfirmationEmail, sendReservationCancellationEmail } from '../utils/mailer';
-import { newReservationsCounter } from '../index'; // Import the counter
+import { newReservationsCounter } from '../metrics/prometheus';
+import { AuthTokenPayload } from '../utils/auth';
 
 export const createReservation = async (req: Request, res: Response) => {
-  // Check for session user (local auth) or OAuth user
-  const userSession = (req.session as any).user || (req.isAuthenticated && req.isAuthenticated() ? (req as any).user : null);
-  if (!userSession) return res.status(401).json({ error: 'Unauthorized' });
+  const authUser = (req as any).authUser as AuthTokenPayload | undefined;
+  if (!authUser) return res.status(401).json({ error: 'Unauthorized' });
 
-  // Ensure only customers can create reservations
-  if (userSession.role !== 'user' && userSession.role !== 'customer') {
+  if (authUser.role !== 'user' && authUser.role !== 'customer') {
     return res.status(403).json({ error: 'Forbidden: Only customers can create reservations.' });
   }
   const { restaurant_id, reservation_at, guests } = req.body;
@@ -80,7 +79,7 @@ export const createReservation = async (req: Request, res: Response) => {
       `INSERT INTO reservations (user_id, restaurant_id, reservation_at, requested_guests, guests, status)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, user_id, restaurant_id, reservation_at, requested_guests, guests, status, presence_confirmed, presence_confirmed_at`,
-      [userSession.id, restaurant_id, start, requestedGuests, assignedGuests, 'pending'] // Added 'pending' status
+      [authUser.id, restaurant_id, start, requestedGuests, assignedGuests, 'pending'] // Added 'pending' status
     );
 
     const newReservationData = reservationInsertResult.rows[0];
@@ -94,15 +93,15 @@ export const createReservation = async (req: Request, res: Response) => {
     // Construct the reservation object to be sent via socket, including user details
     const reservationForSocket: any = {
       ...newReservationData,
-      user_name: userSession.name, // Name from the session of the user who made the reservation
-      user_email: userSession.email // Email from the session
+      user_name: authUser.name,
+      user_email: authUser.email
     };
 
     // notification email
     try {
       // Use the new function for sending confirmation email
       await sendReservationConfirmationEmail(
-        userSession.email,
+        authUser.email,
         restaurantName,
         requestedGuests, // Changed from assignedGuests to requestedGuests
         reservation_at
@@ -130,9 +129,8 @@ export const createReservation = async (req: Request, res: Response) => {
 };
 
 export const getReservations = async (req: Request, res: Response) => {
-  // Check for session user (local auth) or OAuth user
-  const userSession = (req.session as any).user || (req.isAuthenticated && req.isAuthenticated() ? (req as any).user : null);
-  if (!userSession) return res.status(401).json({ error: 'Unauthorized' });
+  const authUser = (req as any).authUser as AuthTokenPayload | undefined;
+  if (!authUser) return res.status(401).json({ error: 'Unauthorized' });
   try {
     const { rows } = await db.query(
       `SELECT r.id, r.restaurant_id, rest.name AS restaurant_name,
@@ -140,7 +138,7 @@ export const getReservations = async (req: Request, res: Response) => {
        FROM reservations r
        JOIN restaurants rest ON rest.id = r.restaurant_id
        WHERE r.user_id = $1`,
-      [userSession.id]
+      [authUser.id]
     );
     const sorted = rows.sort((a: any, b: any) => new Date(a.reservation_at).getTime() - new Date(b.reservation_at).getTime());
     res.status(200).json(sorted); // Explicitly set status
@@ -151,16 +149,15 @@ export const getReservations = async (req: Request, res: Response) => {
 };
 
 export const deleteReservation = async (req: Request, res: Response) => {
-  // Check for session user (local auth) or OAuth user
-  const userSession = (req.session as any).user || (req.isAuthenticated && req.isAuthenticated() ? (req as any).user : null);
-  if (!userSession) return res.status(401).json({ error: 'Unauthorized' });
+  const authUser = (req as any).authUser as AuthTokenPayload | undefined;
+  if (!authUser) return res.status(401).json({ error: 'Unauthorized' });
   const id = Number(req.params.id);
   const client = await db.connect();
   try {
     await client.query('BEGIN');
     const { rows } = await client.query(
       'SELECT r.restaurant_id, r.requested_guests, r.reservation_at, rest.name AS restaurant_name FROM reservations r JOIN restaurants rest ON rest.id = r.restaurant_id WHERE r.id = $1 AND r.user_id = $2 FOR UPDATE',
-      [id, userSession.id]
+      [id, authUser.id]
     );
     if (!rows.length) {
       await client.query('ROLLBACK');
@@ -172,7 +169,7 @@ export const deleteReservation = async (req: Request, res: Response) => {
     try {
       // Use the new function for sending cancellation email
       await sendReservationCancellationEmail(
-        userSession.email,
+        authUser.email,
         restaurant_name,
         requested_guests, // Changed guests to requested_guests
         new Date(reservation_at).getTime()
@@ -197,19 +194,16 @@ export const deleteReservation = async (req: Request, res: Response) => {
 // For now, let's assume it stays here and fix its auth logic if it were to be used by a client (which it shouldn't)
 // However, the correct confirmPresence is in restaurants.controller.ts and uses req.session.restaurant
 export const confirmPresence = async (req: Request, res: Response) => {
-  const userSession = (req.session as any).user; // If a client could confirm presence, this would be the check
-  // const restaurantSession = (req.session as any).restaurant; // If this was for restaurant
-  
-  // THIS IS LIKELY DEAD CODE OR MISPLACED as confirmPresence is handled by restaurants.controller.ts for restaurant users
-  if (!userSession) { // Example if a client were to confirm, but this endpoint is likely not used by clients
-     return res.status(401).json({ error: 'Unauthorized - Client cannot confirm presence this way' });
+  const authUser = (req as any).authUser as AuthTokenPayload | undefined;
+  if (!authUser) {
+    return res.status(401).json({ error: 'Unauthorized - Client cannot confirm presence this way' });
   }
 
   const id = Number(req.params.id);
   // ... (rest of the logic, which is probably not hit if clients don't use this specific endpoint)
   const { rows } = await db.query(
     'SELECT restaurant_id FROM reservations WHERE id=$1 AND user_id = $2', // Added user_id check for client context
-    [id, userSession.id]
+    [id, authUser.id]
   );
   if (!rows.length) return res.status(404).json({ error: 'Reservation not found or does not belong to user' });
   const restaurant_id = rows[0].restaurant_id;

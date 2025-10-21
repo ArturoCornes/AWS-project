@@ -1,9 +1,15 @@
 import { Request, Response } from 'express';
 import { db } from '../db';
 import { io } from '../sockets/occupancySocket';
+import { AuthTokenPayload } from '../utils/auth';
 
 export const getAll = async (req: Request, res: Response) => {
-  const { tag, neighborhood } = req.query;
+  const { tag, neighborhood } = (req.query ?? {}) as {
+    tag?: string | string[];
+    neighborhood?: string | string[];
+  };
+  const normalizedTag = Array.isArray(tag) ? tag[0] : tag;
+  const normalizedNeighborhood = Array.isArray(neighborhood) ? neighborhood[0] : neighborhood;
 
   let query = `
     SELECT r.id, r.name, r.latitude, r.longitude, r.description, r.seats_total, r.neighborhood, 
@@ -20,14 +26,14 @@ export const getAll = async (req: Request, res: Response) => {
   const conditions: string[] = [];
   const params: any[] = [];
 
-  if (tag) {
+  if (normalizedTag) {
     conditions.push(`t.name = $${params.length + 1}`);
-    params.push(tag);
+    params.push(normalizedTag);
   }
 
-  if (neighborhood) {
+  if (normalizedNeighborhood) {
     conditions.push(`r.neighborhood = $${params.length + 1}`);
-    params.push(neighborhood);
+    params.push(normalizedNeighborhood);
   }
 
   if (conditions.length > 0) {
@@ -112,8 +118,8 @@ export const getAvailability = async (req: Request, res: Response) => {
 
 // Obtiene todas las reservas de un restaurante (para confirmación)
 export const getRestaurantReservations = async (req: Request, res: Response) => {
-  const restaurantSession = (req.session as any).restaurant;
-  if (!restaurantSession || !restaurantSession.restaurant_id) {
+  const authUser = (req as any).authUser as AuthTokenPayload | undefined;
+  if (!authUser || authUser.role !== 'restaurant' || !authUser.restaurant_id) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
@@ -124,7 +130,7 @@ export const getRestaurantReservations = async (req: Request, res: Response) => 
        JOIN users u ON r.user_id = u.id
        WHERE r.restaurant_id = $1
        ORDER BY r.reservation_at DESC`,
-      [restaurantSession.restaurant_id]
+      [authUser.restaurant_id]
     );
     res.json(rows);
   } catch (error) {
@@ -134,8 +140,8 @@ export const getRestaurantReservations = async (req: Request, res: Response) => 
 };
 
 export const confirmPresence = async (req: Request, res: Response) => {
-  const restaurantSession = (req.session as any).restaurant;
-  if (!restaurantSession || !restaurantSession.restaurant_id) {
+  const authUser = (req as any).authUser as AuthTokenPayload | undefined;
+  if (!authUser || authUser.role !== 'restaurant' || !authUser.restaurant_id) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
@@ -150,7 +156,7 @@ export const confirmPresence = async (req: Request, res: Response) => {
     // Verify the reservation belongs to this restaurant
     const { rows } = await db.query(
       'SELECT * FROM reservations WHERE id = $1 AND restaurant_id = $2',
-      [reservationId, restaurantSession.restaurant_id]
+      [reservationId, authUser.restaurant_id]
     );
 
     if (rows.length === 0) {
@@ -169,7 +175,7 @@ export const confirmPresence = async (req: Request, res: Response) => {
     );
 
     // Emit socket event for real-time updates
-    io.to(`restaurant_${restaurantSession.restaurant_id}`).emit('reservation_updated', {
+    io.to(`restaurant_${authUser.restaurant_id}`).emit('reservation_updated', {
       reservation_id: reservationId,
       presence_confirmed: present,
       status: newStatus
@@ -181,5 +187,3 @@ export const confirmPresence = async (req: Request, res: Response) => {
     res.status(500).json({ error: 'Error al confirmar presencia/ausencia' });
   }
 };
-
-

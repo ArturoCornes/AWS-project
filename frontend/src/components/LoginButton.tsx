@@ -3,13 +3,15 @@ import React, { useState } from 'react';
 import { Button } from '@mui/material';
 import GoogleIcon from '@mui/icons-material/Google';
 import CircularProgress from '@mui/material/CircularProgress';
+import { API_BASE_URL } from '../config/env';
 
 const LoginButton: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   const handleLogin = () => {
     setLoading(true);
-    window.location.href = `http://localhost:3001/api/auth/google`;
+    const authUrl = new URL('/api/auth/google', API_BASE_URL);
+    window.location.href = authUrl.toString();
   };
 
   return (

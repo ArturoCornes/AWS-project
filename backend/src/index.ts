@@ -5,42 +5,28 @@ import express from 'express';
 import { Server } from 'socket.io';
 import passport from 'passport';
 import session from 'express-session';
-import client from 'prom-client'; // Added prom-client
 import './utils/passport';  // Passport configuration
 import restaurantsRouter from './routes/restaurants';
 import reservationsRouter from './routes/reservations';
 import authRouter from './routes/auth';
 import { db } from './db';
-import { sendMail } from './utils/mailer';
 import { registerOccupancySocket, io } from './sockets/occupancySocket';
 import { runMigrations } from './db/migrations';
+import { getMetricsSnapshot, metricsContentType } from './metrics/prometheus';
 
 dotenv.config();
 
 const app = express();
 const server = http.createServer(app);
 
-// Prometheus metrics
-const collectDefaultMetrics = client.collectDefaultMetrics;
-collectDefaultMetrics();
-
-// Create a Registry to register the metrics
-const register = new client.Registry();
-collectDefaultMetrics({ register });
-
-// Define a counter for new reservations
-export const newReservationsCounter = new client.Counter({
-  name: 'new_reservations_total',
-  help: 'Total number of new reservations created',
-  labelNames: ['restaurant_id', 'restaurant_name'], // Add restaurant_name label
-});
-register.registerMetric(newReservationsCounter);
+// Honor X-Forwarded-* headers when running behind ALB/CloudFront
+app.set('trust proxy', 1);
 
 // Expose /metrics endpoint
 app.get('/metrics', async (req, res) => {
   try {
-    res.set('Content-Type', register.contentType);
-    res.end(await register.metrics());
+    res.set('Content-Type', metricsContentType);
+    res.end(await getMetricsSnapshot());
   } catch (ex) {
     res.status(500).end(ex);
   }
@@ -55,12 +41,24 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
+const shouldUseSecureCookie = (() => {
+  if (process.env.COOKIE_SECURE) {
+    return process.env.COOKIE_SECURE.toLowerCase() === 'true';
+  }
+  if (process.env.FRONTEND_URL) {
+    return process.env.FRONTEND_URL.startsWith('https://');
+  }
+  return process.env.NODE_ENV === 'production';
+})();
+
 const sessionMiddleware = session({
   secret: process.env.JWT_SECRET || '73aacc7a-9603-4e93-94b8-b91b19f06397',
   resave: false,
   saveUninitialized: false,
+  proxy: true,
   cookie: {
-    secure: process.env.NODE_ENV === 'production',
+    secure: shouldUseSecureCookie,
+    sameSite: shouldUseSecureCookie ? 'none' : 'lax',
     maxAge: 24 * 60 * 60 * 1000 // 24 hours
   }
 });
@@ -73,6 +71,10 @@ app.use(passport.session());
 app.use('/api/auth', authRouter);
 app.use('/api/restaurants', restaurantsRouter);
 app.use('/api/reservations', reservationsRouter);
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok' });
+});
 
 // Initialize WebSocket with enhanced configuration
 const ioInstance = new Server(server, {

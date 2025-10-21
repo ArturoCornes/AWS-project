@@ -5,9 +5,11 @@ import LogoutIcon from '@mui/icons-material/Logout';
 import { useAuth } from '../hooks/useAuth';
 import Snackbar from '@mui/material/Snackbar';
 import Alert from '@mui/material/Alert';
+import { useNavigate } from 'react-router-dom';
 
 export function LogoutButton() {
   const { logout } = useAuth();
+  const navigate = useNavigate();
   const [snackbar, setSnackbar] = useState({
     open: false,
     message: '',
@@ -17,7 +19,7 @@ export function LogoutButton() {
   const handleLogout = async () => {
     try {
       await logout();
-      window.location.href = 'http://localhost:5173/';
+      navigate('/', { replace: true });
     } catch {
       setSnackbar({
         open: true,
