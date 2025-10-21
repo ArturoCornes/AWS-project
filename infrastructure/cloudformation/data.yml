@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Relational data layer for BookEat on AWS Academy. Provisions an RDS PostgreSQL
+  instance inside the private subnets created by the network stack and restricts
+  access to backend instances only.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: student
+    Description: Logical environment identifier (matching the network stack).
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC where the database will be created.
+
+  PrivateSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets for the DB subnet group (at least two in different AZs).
+
+  BackendSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Security group ID of the backend instances that may access the database.
+
+  DBIdentifier:
+    Type: String
+    Default: bookeat-postgres
+    Description: Database instance identifier.
+
+  DBName:
+    Type: String
+    Default: restaurant_reservations
+
+  DBUsername:
+    Type: String
+    Default: app_user
+
+  DBPassword:
+    Type: String
+    NoEcho: true
+    Description: Password for the database user.
+
+  DBInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues:
+      - db.t3.micro
+      - db.t3.small
+      - db.t4g.micro
+      - db.t4g.small
+    Description: Instance class supported in AWS Academy.
+
+  DBAllocatedStorage:
+    Type: Number
+    Default: 20
+    MinValue: 20
+    MaxValue: 100
+    Description: Allocated storage in GiB (20 GiB matches free tier).
+
+  DBBackupRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 0
+    MaxValue: 35
+
+  EnableMultiAz:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Multi-AZ is optional and increases cost; enable only if required.
+
+  PubliclyAccessible:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Keep false to restrict database access to the VPC.
+
+Conditions:
+  UseMultiAz: !Equals [!Ref EnableMultiAz, 'true']
+  IsPublicDb: !Equals [!Ref PubliclyAccessible, 'true']
+
+Resources:
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow PostgreSQL access from backend instances only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref BackendSecurityGroupId
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-db-sg'
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for PostgreSQL
+      SubnetIds: !Ref PrivateSubnetIds
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-db-subnets'
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  PostgresInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceIdentifier: !Ref DBIdentifier
+      Engine: postgres
+      EngineVersion: '16.3'
+      DBInstanceClass: !Ref DBInstanceClass
+      MasterUsername: !Ref DBUsername
+      MasterUserPassword: !Ref DBPassword
+      AllocatedStorage: !Ref DBAllocatedStorage
+      MultiAZ: !If [UseMultiAz, true, false]
+      BackupRetentionPeriod: !Ref DBBackupRetentionDays
+      PubliclyAccessible: !If [IsPublicDb, true, false]
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DatabaseSecurityGroup
+      DeletionProtection: false
+      StorageEncrypted: true
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-postgres'
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+Outputs:
+  DatabaseEndpoint:
+    Description: Connection endpoint for the PostgreSQL instance.
+    Value: !GetAtt PostgresInstance.Endpoint.Address
+    Export:
+      Name: !Sub '${EnvironmentName}:DatabaseEndpoint'
+
+  DatabasePort:
+    Description: TCP port for PostgreSQL.
+    Value: !GetAtt PostgresInstance.Endpoint.Port
+    Export:
+      Name: !Sub '${EnvironmentName}:DatabasePort'
+
+  DatabaseSecurityGroupId:
+    Description: Security group protecting the database instance.
+    Value: !Ref DatabaseSecurityGroup
+    Export:
+      Name: !Sub '${EnvironmentName}:DatabaseSecurityGroupId'

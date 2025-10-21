@@ -26,6 +26,9 @@ const testRestaurants = [
         tables_total: 30
     }
 ];
+beforeEach(() => {
+    db_1.db.query.mockReset();
+});
 describe('getById (con mocks)', () => {
     const mockRequest = (params) => ({ params });
     const mockResponse = () => {
@@ -63,7 +66,7 @@ describe('getAll (con mocks)', () => {
         const res = mockResponse();
         db_1.db.query.mockResolvedValue({ rows: testRestaurants });
         await (0, restaurants_controller_2.getAll)({}, res);
-        expect(db_1.db.query).toHaveBeenCalledWith(expect.any(String));
+        expect(db_1.db.query).toHaveBeenCalledWith(expect.any(String), []);
         expect(res.json).toHaveBeenCalledWith(testRestaurants);
     });
 });

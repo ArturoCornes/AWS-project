@@ -19,8 +19,8 @@ import {
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import { useAuth } from '../hooks/useAuth';
-import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
+import { API_BASE_URL } from '../config/env';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -147,16 +147,15 @@ const LocalAuthForm: React.FC = () => {
       if (tabValue === 0) {
         // Login
         await login(formData.email, formData.password);
-        window.location.href = '/map';
+        navigate('/map', { replace: true });
       } else {
         // Register
-        const response = await fetch('/api/auth/register', {
+        const response = await fetch(new URL('/api/auth/register', API_BASE_URL).toString(), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(formData),
-          credentials: 'include',
+          body: JSON.stringify(formData)
         });
 
         const data = await response.json();

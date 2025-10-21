@@ -24,8 +24,21 @@ aws ecr describe-repositories --repository-names "$REPO_NAME" --region "$AWS_REG
 auth_token=$(aws ecr get-login-password --region "$AWS_REGION")
 echo "$auth_token" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
-docker build -f backend/Dockerfile -t "$ECR_URI" backend
-
-docker push "$ECR_URI"
+# Build and push an amd64 image so it runs on Fargate/EC2 regardless of local architecture
+if command -v docker buildx >/dev/null 2>&1; then
+  docker buildx build \
+    --platform linux/amd64 \
+    -f backend/Dockerfile \
+    -t "$ECR_URI" \
+    --push \
+    backend
+else
+  docker build \
+    --platform linux/amd64 \
+    -f backend/Dockerfile \
+    -t "$ECR_URI" \
+    backend
+  docker push "$ECR_URI"
+fi
 
 echo "Pushed image: $ECR_URI"

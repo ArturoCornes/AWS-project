@@ -1,0 +1,211 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Simplified ECS Fargate service that reuses pre-provisioned AWS Academy resources.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: student
+    Description: Identificador lógico del despliegue (se usa en nombres de recursos).
+
+  BackendImage:
+    Type: String
+    Description: URI de la imagen en ECR (ej. 123456789012.dkr.ecr.us-east-1.amazonaws.com/backend:tag).
+
+  BackendContainerPort:
+    Type: Number
+    Default: 3001
+    Description: Puerto expuesto por el contenedor del backend.
+
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 3
+    Description: Cantidad deseada de tareas Fargate.
+
+  ClusterName:
+    Type: String
+    Description: Nombre del clúster ECS existente (ej. LabCluster).
+
+  ServiceSecurityGroupId:
+    Type: String
+    Description: ID del Security Group permitido para las tareas Fargate.
+
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets existentes donde ejecutar las tareas (awsvpc).
+
+  TargetGroupArn:
+    Type: String
+    Description: ARN del Target Group del ALB existente.
+
+  ListenerArn:
+    Type: String
+    Default: ''
+    Description: ARN del Listener del ALB; dejar vacío si configuraste el listener manualmente.
+
+  TaskExecutionRoleArn:
+    Type: String
+    Description: ARN del rol IAM existente con permisos para ECR/CloudWatchLogs (ej. LabRole).
+
+  TaskRoleArn:
+    Type: String
+    Description: ARN del rol IAM existente que usará la aplicación dentro del contenedor.
+
+  FrontendUrl:
+    Type: String
+    Description: URL pública del frontend (https://...).
+
+  GoogleClientId:
+    Type: String
+    Default: placeholder-client-id
+
+  GoogleClientSecret:
+    Type: String
+    Default: placeholder-client-secret
+
+  GoogleCallbackUrl:
+    Type: String
+    Default: https://example.com/api/auth/google/callback
+
+  JwtSecret:
+    Type: String
+    NoEcho: true
+
+  DatabaseHost:
+    Type: String
+    Description: Endpoint del PostgreSQL existente.
+
+  DatabasePort:
+    Type: Number
+    Default: 5432
+
+  DatabaseName:
+    Type: String
+    Default: restaurant_reservations
+
+  DatabaseUser:
+    Type: String
+
+  DatabasePassword:
+    Type: String
+    NoEcho: true
+
+  NotificationsQueueUrl:
+    Type: String
+    Default: ''
+    Description: URL de la cola SQS existente; dejar vacío para deshabilitar notificaciones.
+
+  AwsRegionOverride:
+    Type: String
+    Default: ''
+    Description: Región AWS que consumirá la app; dejar vacío para tomar la región del stack.
+
+Conditions:
+  HasAwsRegionOverride: !Not [!Equals [!Ref AwsRegionOverride, '']]
+  HasListenerArn: !Not [!Equals [!Ref ListenerArn, '']]
+
+Resources:
+  BackendTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${EnvironmentName}-backend'
+      Cpu: '512'
+      Memory: '1024'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ContainerDefinitions:
+        - Name: backend
+          Image: !Ref BackendImage
+          Essential: true
+          PortMappings:
+            - ContainerPort: !Ref BackendContainerPort
+              Protocol: tcp
+          Environment:
+            - Name: PORT
+              Value: !Ref BackendContainerPort
+            - Name: FRONTEND_URL
+              Value: !Ref FrontendUrl
+            - Name: GOOGLE_CLIENT_ID
+              Value: !Ref GoogleClientId
+            - Name: GOOGLE_CLIENT_SECRET
+              Value: !Ref GoogleClientSecret
+            - Name: GOOGLE_CALLBACK_URL
+              Value: !Ref GoogleCallbackUrl
+            - Name: JWT_SECRET
+              Value: !Ref JwtSecret
+            - Name: PGHOST
+              Value: !Ref DatabaseHost
+            - Name: PGPORT
+              Value: !Ref DatabasePort
+            - Name: PGDATABASE
+              Value: !Ref DatabaseName
+            - Name: PGSSLMODE
+              Value: prefer
+            - Name: NOTIFICATIONS_QUEUE_URL
+              Value: !Ref NotificationsQueueUrl
+            - Name: PGUSER
+              Value: !Ref DatabaseUser
+            - Name: PGPASSWORD
+              Value: !Ref DatabasePassword
+            - Name: AWS_REGION
+              Value: !If [HasAwsRegionOverride, !Ref AwsRegionOverride, !Ref AWS::Region]
+            - Name: NODE_ENV
+              Value: production
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${EnvironmentName}/backend'
+              awslogs-region: !If [HasAwsRegionOverride, !Ref AwsRegionOverride, !Ref AWS::Region]
+              awslogs-stream-prefix: ecs
+
+  BackendService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: !Sub '${EnvironmentName}-backend'
+      Cluster: !Ref ClusterName
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      TaskDefinition: !Ref BackendTaskDefinition
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups:
+            - !Ref ServiceSecurityGroupId
+          Subnets: !Ref SubnetIds
+      LoadBalancers:
+        - TargetGroupArn: !Ref TargetGroupArn
+          ContainerName: backend
+          ContainerPort: !Ref BackendContainerPort
+      PropagateTags: SERVICE
+
+  BackendListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasListenerArn
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroupArn
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - '/*'
+      ListenerArn: !Ref ListenerArn
+      Priority: 100
+
+Outputs:
+  ServiceName:
+    Description: Nombre del servicio ECS actualizado.
+    Value: !Ref BackendService
+  TaskDefinitionArn:
+    Description: ARN de la TaskDefinition desplegada.
+    Value: !Ref BackendTaskDefinition

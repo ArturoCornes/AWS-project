@@ -144,6 +144,11 @@ Parameters:
     Default: 1209600 # 14 days
     Description: Message retention period for the notification queue.
 
+  ECSAMI:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id
+    Description: Latest Amazon Linux 2 ECS-optimized AMI.
+
 Mappings:
   ServicePorts:
     Backend:
@@ -726,11 +731,6 @@ Resources:
               VolumeSize: 30
               VolumeType: gp3
               DeleteOnTermination: true
-
-  ECSAMI:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id
-
   EcsAutoScalingGroup:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:

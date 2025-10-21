@@ -5,4 +5,5 @@ module.exports = {
   transform: {
     '^.+\\.tsx?$': 'babel-jest', // Use babel-jest
   },
+  testMatch: ['**/?(*.)+(test).ts'],
 };

@@ -128,7 +128,7 @@ describe('Reservations Controller', () => {
 
     expect(responseStatus).toBe(400);
     expect(responseJson.error).toBe(
-      'Not enough tables in selected interval'
+      'No hay suficientes mesas en ese horario'
     );
     expect(mockDbClient.release).toHaveBeenCalledTimes(1);
   });
@@ -200,7 +200,7 @@ describe('Reservations Controller', () => {
         await ReservationsController.createReservation(mockRequest as Request, mockResponse as Response);
 
         expect(responseStatus).toBe(400);
-        expect(responseJson.error).toBe('Invalid reservation time');
+        expect(responseJson.error).toBe('Horario de reserva inválido. Las reservas están disponibles de 10:00 AM a 11:30 PM.');
     });
     
     it('should return 400 if reservation time is outside opening hours (too late)', async () => {
@@ -213,7 +213,7 @@ describe('Reservations Controller', () => {
         await ReservationsController.createReservation(mockRequest as Request, mockResponse as Response);
 
         expect(responseStatus).toBe(400);
-        expect(responseJson.error).toBe('Invalid reservation time');
+        expect(responseJson.error).toBe('Horario de reserva inválido. Las reservas están disponibles de 10:00 AM a 11:30 PM.');
     });
 
     it('should return 404 if restaurant not found', async () => {

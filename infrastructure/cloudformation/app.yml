@@ -1,0 +1,466 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Application stack for BookEat backend on EC2. Provisions an Application Load
+  Balancer, Auto Scaling Group, Launch Template with UserData to bootstrap the
+  Node.js API, and metric alarms for CPU-based scaling. Designed to work within
+  AWS Academy (no new IAM roles).
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: student
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  PublicSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets for the ALB (normally the public subnets from network.yml).
+
+  PrivateSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subnets where backend instances run.
+
+  AlbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  BackendSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  InstanceProfileName:
+    Type: String
+    Default: LabInstanceProfile
+    Description: Name of the existing instance profile that grants SSM access (AWS Academy).
+
+  LaunchTemplateKeyPair:
+    Type: String
+    Default: ''
+    Description: Optional EC2 key pair for troubleshooting. Leave empty to skip.
+
+  BackendPort:
+    Type: Number
+    Default: 3001
+    Description: Port exposed by the Node.js service.
+
+  HealthCheckPath:
+    Type: String
+    Default: /api/health
+
+  DesiredCapacity:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 3
+
+  MinCapacity:
+    Type: Number
+    Default: 1
+    MinValue: 1
+
+  MaxCapacity:
+    Type: Number
+    Default: 3
+    MinValue: 1
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t3.medium
+      - t3a.micro
+      - t3a.small
+      - t3a.medium
+      - t4g.micro
+      - t4g.small
+
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+  SsmParameterPath:
+    Type: String
+    Default: /bookeat/student/backend
+    Description: Path prefix created by config.yml with SecureStrings.
+
+  AppArtifactBucket:
+    Type: String
+    Description: S3 bucket name containing the zipped application artifact.
+
+  AppArtifactKey:
+    Type: String
+    Description: Object key (path) of the zip artifact inside the bucket.
+
+  NotificationsTopicArn:
+    Type: String
+    Default: ''
+    Description: Optional SNS topic to receive alarm notifications.
+
+  HttpsCertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate ARN. Leave empty to expose only HTTP.
+
+  ApiCloudFrontPriceClass:
+    Type: String
+    Default: PriceClass_100
+    AllowedValues:
+      - PriceClass_100
+      - PriceClass_200
+      - PriceClass_All
+    Description: CloudFront price class for the API distribution.
+
+  ScaleUpCpuThreshold:
+    Type: Number
+    Default: 60
+    MinValue: 10
+    MaxValue: 90
+
+  ScaleDownCpuThreshold:
+    Type: Number
+    Default: 20
+    MinValue: 5
+    MaxValue: 80
+
+  SsmRegionOverride:
+    Type: String
+    Default: ''
+    Description: Override AWS region used to read SSM parameters (leave blank for stack region).
+
+Conditions:
+  HasKeyPair: !Not [!Equals [!Ref LaunchTemplateKeyPair, '']]
+  HasHttps: !Not [!Equals [!Ref HttpsCertificateArn, '']]
+  HasAlarmTopic: !Not [!Equals [!Ref NotificationsTopicArn, '']]
+  HasSsmRegionOverride: !Not [!Equals [!Ref SsmRegionOverride, '']]
+
+Resources:
+  BackendLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/bookeat/${EnvironmentName}/backend'
+      RetentionInDays: 14
+
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${EnvironmentName}-alb'
+      Scheme: internet-facing
+      Type: application
+      SecurityGroups:
+        - !Ref AlbSecurityGroupId
+      Subnets: !Ref PublicSubnetIds
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-alb'
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${EnvironmentName}-tg'
+      Port: !Ref BackendPort
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckPath: !Ref HealthCheckPath
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: '200-399'
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-tg'
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  HttpsListener:
+    Condition: HasHttps
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      Certificates:
+        - CertificateArn: !Ref HttpsCertificateArn
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  ApiDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub 'BookEat ${EnvironmentName} API'
+        Enabled: true
+        PriceClass: !Ref ApiCloudFrontPriceClass
+        Origins:
+          - Id: BackendAlbOrigin
+            DomainName: !GetAtt ApplicationLoadBalancer.DNSName
+            CustomOriginConfig:
+              HTTPPort: 80
+              HTTPSPort: 443
+              OriginProtocolPolicy: http-only
+              OriginSSLProtocols: ['TLSv1.2']
+              OriginReadTimeout: 30
+              OriginKeepaliveTimeout: 5
+        DefaultCacheBehavior:
+          TargetOriginId: BackendAlbOrigin
+          ViewerProtocolPolicy: https-only
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+            - PUT
+            - PATCH
+            - POST
+            - DELETE
+          CachedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachePolicyId: 413f5bf4-2e30-41db-80f3-3dc6d4614d90 # Managed-CachingDisabled
+          OriginRequestPolicyId: 88a5eaf4-2fd4-4709-b370-b4c650ea3fcf # Managed-AllViewerExceptHostHeader
+          Compress: true
+        HttpVersion: http2
+        IPV6Enabled: true
+
+  BackendLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub '${EnvironmentName}-backend-lt'
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: !Ref InstanceType
+        SecurityGroupIds:
+          - !Ref BackendSecurityGroupId
+        IamInstanceProfile:
+          Name: !Ref InstanceProfileName
+        KeyName: !If [HasKeyPair, !Ref LaunchTemplateKeyPair, !Ref 'AWS::NoValue']
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+
+            export REGION=${AWS::Region}
+            if [ -n "${SsmRegionOverride}" ]; then
+              REGION="${SsmRegionOverride}"
+            fi
+
+            dnf update -y
+            dnf install -y git unzip rsync python3
+
+            curl -fsSL https://rpm.nodesource.com/setup_20.x | bash -
+            dnf install -y nodejs
+
+            npm install -g pm2
+
+            APP_HOME=/opt/bookeat
+            ARTIFACT_PATH="/tmp/app.zip"
+            mkdir -p "${!APP_HOME}"
+
+            echo "Descargando artefacto desde S3"
+            aws s3 cp "s3://${AppArtifactBucket}/${AppArtifactKey}" "${!ARTIFACT_PATH}"
+
+            WORK_DIR=/tmp/bookeat-src
+            rm -rf "${!WORK_DIR}"
+            mkdir -p "${!WORK_DIR}"
+            unzip -q "${!ARTIFACT_PATH}" -d "${!WORK_DIR}"
+
+            SRC_ROOT=$(find "${!WORK_DIR}" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+            if [ -z "${!SRC_ROOT}" ]; then
+              echo "No se encontró el directorio raíz en el zip" >&2
+              exit 1
+            fi
+
+            rsync -a --delete "${!SRC_ROOT}/backend/" "${!APP_HOME}/backend/"
+            chown -R ec2-user:ec2-user "${!APP_HOME}"
+
+            cat >/usr/local/bin/render_ssm_env <<'EOF'
+            #!/bin/bash
+            set -euo pipefail
+            PARAM_PATH="$1"
+            REGION="$2"
+            aws ssm get-parameters-by-path \
+              --path "$PARAM_PATH" \
+              --recursive \
+              --with-decryption \
+              --region "$REGION" \
+              --query 'Parameters[*].[Name,Value]' \
+              --output text |
+            while IFS=$'\t' read -r full_name value; do
+              key="$(basename "$full_name")"
+              printf '%s=%q\n' "$key" "$value"
+            done
+            EOF
+            chmod +x /usr/local/bin/render_ssm_env
+
+            export PARAM_PATH="${SsmParameterPath}"
+            /usr/local/bin/render_ssm_env "${!PARAM_PATH}" "${!REGION}" > "${!APP_HOME}/backend/.env"
+            chown ec2-user:ec2-user "${!APP_HOME}/backend/.env"
+            chmod 600 "${!APP_HOME}/backend/.env"
+
+            sudo -u ec2-user bash -lc "cd ${!APP_HOME}/backend && npm ci"
+            sudo -u ec2-user bash -lc "cd ${!APP_HOME}/backend && npm run build"
+            sudo -u ec2-user bash -lc "cd ${!APP_HOME}/backend && npm prune --omit=dev"
+
+            cat >/etc/systemd/system/bookeat-backend.service <<'EOF'
+            [Unit]
+            Description=BookEat Backend API
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            User=ec2-user
+            WorkingDirectory=/opt/bookeat/backend
+            EnvironmentFile=/opt/bookeat/backend/.env
+            ExecStart=/usr/bin/node dist/index.js
+            Restart=on-failure
+            RestartSec=5
+            StandardOutput=append:/var/log/bookeat-backend.log
+            StandardError=append:/var/log/bookeat-backend.log
+
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+
+            systemctl daemon-reload
+            systemctl enable --now bookeat-backend.service
+
+            cat >/etc/logrotate.d/bookeat-backend <<'EOF'
+            /var/log/bookeat-backend.log {
+              rotate 7
+              daily
+              compress
+              missingok
+              notifempty
+              create 0640 ec2-user ec2-user
+              copytruncate
+            }
+            EOF
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier: !Ref PrivateSubnetIds
+      MinSize: !Ref MinCapacity
+      MaxSize: !Ref MaxCapacity
+      DesiredCapacity: !Ref DesiredCapacity
+      LaunchTemplate:
+        LaunchTemplateId: !Ref BackendLaunchTemplate
+        Version: !GetAtt BackendLaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref BackendTargetGroup
+      HealthCheckType: EC2
+      HealthCheckGracePeriod: 180
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-backend'
+          PropagateAtLaunch: true
+        - Key: Environment
+          Value: !Ref EnvironmentName
+          PropagateAtLaunch: true
+    UpdatePolicy:
+      AutoScalingReplacingUpdate:
+        WillReplace: false
+      AutoScalingRollingUpdate:
+        PauseTime: PT5M
+        MaxBatchSize: 1
+        MinInstancesInService: 1
+        WaitOnResourceSignals: false
+
+  ScaleUpPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: StepScaling
+      AdjustmentType: PercentChangeInCapacity
+      StepAdjustments:
+        - MetricIntervalLowerBound: 0
+          ScalingAdjustment: 100
+      Cooldown: 120
+
+  ScaleDownPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: StepScaling
+      AdjustmentType: PercentChangeInCapacity
+      StepAdjustments:
+        - MetricIntervalUpperBound: 0
+          ScalingAdjustment: -50
+      Cooldown: 300
+
+  CpuHighAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CPU > threshold triggers scale up
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref AutoScalingGroup
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: !Ref ScaleUpCpuThreshold
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref ScaleUpPolicy
+        - !If [HasAlarmTopic, !Ref NotificationsTopicArn, !Ref 'AWS::NoValue']
+
+  CpuLowAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CPU < threshold triggers scale down
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref AutoScalingGroup
+      Statistic: Average
+      Period: 120
+      EvaluationPeriods: 3
+      Threshold: !Ref ScaleDownCpuThreshold
+      ComparisonOperator: LessThanThreshold
+      AlarmActions:
+        - !Ref ScaleDownPolicy
+        - !If [HasAlarmTopic, !Ref NotificationsTopicArn, !Ref 'AWS::NoValue']
+
+Outputs:
+  LoadBalancerDnsName:
+    Description: Public DNS name of the Application Load Balancer.
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+
+  TargetGroupArn:
+    Description: ARN of the target group forwarding to backend instances.
+    Value: !Ref BackendTargetGroup
+
+  AutoScalingGroupName:
+    Description: Name of the Auto Scaling group managing the backend instances.
+    Value: !Ref AutoScalingGroup
+
+  ApiDistributionDomainName:
+    Description: CloudFront domain serving the API over HTTPS.
+    Value: !GetAtt ApiDistribution.DomainName
+
+  ApiDistributionId:
+    Description: CloudFront distribution ID for the API.
+    Value: !Ref ApiDistribution

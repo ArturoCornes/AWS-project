@@ -1,0 +1,116 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Static website hosting for the BookEat frontend using Amazon S3. Designed for
+  AWS Academy accounts without CloudFront; enables public read for website
+  endpoints while keeping object-level ACLs disabled.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: student
+
+  BucketName:
+    Type: String
+    Default: ''
+    Description: Optional custom bucket name (must be globally unique). Leave blank to auto-generate.
+
+  CloudFrontPriceClass:
+    Type: String
+    Default: PriceClass_100
+    AllowedValues:
+      - PriceClass_100
+      - PriceClass_200
+      - PriceClass_All
+
+Conditions:
+  UseCustomName: !Not [!Equals [!Ref BucketName, '']]
+
+Resources:
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !If [UseCustomName, !Ref BucketName, !Ref 'AWS::NoValue']
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-frontend'
+        - Key: Environment
+          Value: !Ref EnvironmentName
+    DeletionPolicy: Retain
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub 'BookEat ${EnvironmentName} frontend'
+        Enabled: true
+        PriceClass: !Ref CloudFrontPriceClass
+        DefaultRootObject: 'index.html'
+        Origins:
+          - Id: S3WebsiteOrigin
+            DomainName: !Select [2, !Split ['/', !GetAtt FrontendBucket.WebsiteURL]]
+            CustomOriginConfig:
+              HTTPPort: 80
+              HTTPSPort: 443
+              OriginProtocolPolicy: http-only
+              OriginSSLProtocols: ['TLSv1.2']
+              OriginReadTimeout: 30
+              OriginKeepaliveTimeout: 5
+        DefaultCacheBehavior:
+          TargetOriginId: S3WebsiteOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        HttpVersion: http2
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowPublicReadForWebsite
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - s3:GetObject
+            Resource: !Sub '${FrontendBucket.Arn}/*'
+
+Outputs:
+  BucketNameOutput:
+    Description: Name of the S3 bucket hosting the frontend.
+    Value: !Ref FrontendBucket
+
+  WebsiteUrl:
+    Description: Public website endpoint (HTTP only).
+    Value: !GetAtt FrontendBucket.WebsiteURL
+
+  CloudFrontDomainName:
+    Description: HTTPS endpoint for the CloudFront distribution.
+    Value: !GetAtt FrontendDistribution.DomainName
+
+  CloudFrontDistributionId:
+    Description: CloudFront distribution ID (useful for cache invalidations).
+    Value: !Ref FrontendDistribution

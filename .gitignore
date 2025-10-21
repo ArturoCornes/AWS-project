@@ -15,6 +15,14 @@ npm-debug.log*
 dist/
 build/
 
+# Local deployment secrets
+infrastructure/cloudformation/parameters.student.json
+infrastructure/cloudformation/parameters.prod.json
+
+# Personal documentation (no versioning)
+AGENTS.md
+DEPLOY_STUDENT.md
+
 # OS files
 .DS_Store
 Thumbs.db

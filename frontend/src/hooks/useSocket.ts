@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { SOCKET_URL } from '../config/env';
+import { getAuthToken } from '../config/authToken';
 
 export const useSocket = (): Socket => {
   const socketRef = useRef<Socket>();
@@ -11,7 +12,9 @@ export const useSocket = (): Socket => {
       reconnectionAttempts: 5,
       reconnectionDelay: 1000,
       autoConnect: true,
-      withCredentials: true,
+      auth: {
+        token: getAuthToken()
+      }
     });
     
     console.log('Socket initialized:', socketRef.current.id);
