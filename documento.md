@@ -378,5 +378,3 @@ aws ssm send-command ... --parameters commands='["sudo journalctl -u bookeat-bac
    - `curl http://student-alb-1348356853.us-east-1.elb.amazonaws.com/api/health`
    - Iniciar sesión local y con Google; validar `/api/auth/me`.
    - Revisar `/api/health/socket` para ver clientes conectados vía websockets.
-
-Con estos pasos, cualquier compañero puede preparar sus parámetros, desplegar los stacks de CloudFormation y publicar tanto backend como frontend sin tocar tus credenciales personales.
