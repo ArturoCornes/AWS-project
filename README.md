@@ -185,7 +185,7 @@ README.md               → Este archivo de documentación.
 
 ---
 
-## Despliegue en AWS
+# Despliegue en AWS
 
 La carpeta `infrastructure/` contiene todo lo necesario para desplegar BookEat en AWS utilizando CloudFormation. El stack incluye:
 
